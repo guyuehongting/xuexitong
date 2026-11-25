@@ -1,0 +1,38 @@
+# Private local data and source materials
+/schedule.json
+/schedule.html
+/app/app/src/main/assets/schedule.json
+/*.xls
+/*.xlsx
+/*.pdf
+/*.apk*
+/课程表.md
+/识别对照.md
+/shots/
+/.tmp/
+/.agents/
+/.claude/
+/.profer/
+
+# Local notes and regression fixtures that embed details from the real timetable
+/BUILD-PLAN.md
+/tools/build-schedule.js
+/tools/make-docs.js
+/app/app/src/test/java/com/example/homeworkreminder/schedule/ScheduleMergeTest.kt
+/app/app/src/test/java/com/example/homeworkreminder/schedule/WeekCalculatorTest.kt
+
+# Local settings, credentials and generated files
+local.properties
+.gradle/
+build/
+.idea/
+.env
+.env.*
+*.jks
+*.keystore
+*.pem
+*.key
+*.p12
+*.pfx
+*.apk
+*.aab

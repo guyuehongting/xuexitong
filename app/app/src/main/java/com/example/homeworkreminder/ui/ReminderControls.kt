@@ -1,0 +1,109 @@
+package com.example.homeworkreminder.ui
+
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import com.example.homeworkreminder.BuildConfig
+import com.example.homeworkreminder.reminder.ReminderRuntime
+import com.example.homeworkreminder.reminder.ReminderState
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.launch
+import java.io.IOException
+
+@Composable
+internal fun ReminderControls(runtime: ReminderRuntime, reconcileError: String?) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var show by rememberSaveable { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var readFailed by remember { mutableStateOf(false) }
+    val states = remember(runtime) {
+        runtime.states.catch { failure ->
+            if (failure !is IOException) throw failure
+            readFailed = true
+        }
+    }
+    val state: ReminderState? by states.collectAsState(initial = null)
+    var allowed by remember { mutableStateOf(runtime.notificationsAllowed()) }
+    fun refreshPermissions() { allowed = runtime.notificationsAllowed() }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refreshPermissions() }
+    val systemSettings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { refreshPermissions() }
+    fun open(intent: Intent) {
+        try { systemSettings.launch(intent) }
+        catch (_: android.content.ActivityNotFoundException) { status = "找不到对应的系统设置。" }
+    }
+    fun change(run: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        status = null
+        scope.launch {
+            try {
+                run()
+            } catch (_: IOException) {
+                status = "未能保存或更新提醒，请重试。"
+            } finally { busy = false }
+        }
+    }
+    LaunchedEffect(show) { if (show) refreshPermissions() }
+    TextButton(onClick = { show = true }) { Text("截止提醒") }
+    if (show) {
+        val current = state
+        if (current == null) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { show = false },
+                title = { Text("截止提醒") },
+                text = { Text(if (readFailed) "无法读取提醒设置，请重新打开应用。" else "正在读取提醒设置…") },
+                confirmButton = { TextButton(onClick = { show = false }) { Text("完成") } },
+            )
+            return
+        }
+        val packageUri = Uri.fromParts("package", context.packageName, null)
+        ReminderSettingsDialog(
+            settings = current.settings,
+            notificationsAllowed = allowed,
+            onClose = { show = false },
+            onEnable = { enabled ->
+                change {
+                    runtime.setSettings { it.copy(enabled = enabled) }
+                    refreshPermissions()
+                    if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        androidx.core.content.ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                    ) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            },
+            onAdd = { minutes -> change { runtime.setSettings { it.copy(offsets = (it.offsets + minutes).distinct()) } } },
+            onRemove = { minutes -> change { runtime.setSettings { it.copy(offsets = it.offsets - minutes) } } },
+            onNotifications = {
+                open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+            },
+            onBattery = { open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri)) },
+            onTest = if (BuildConfig.DEBUG) ({
+                change {
+                    val submitted = runtime.debugTest()
+                    status = if (submitted) "已排两档测试提醒。" else "测试未排程，请检查总开关和系统通知。"
+                    refreshPermissions()
+                }
+            }) else null,
+            busy = busy,
+            status = status ?: reconcileError,
+        )
+    }
+}
