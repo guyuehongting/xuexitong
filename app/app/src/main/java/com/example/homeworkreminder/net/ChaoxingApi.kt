@@ -6,20 +6,26 @@ import com.example.homeworkreminder.data.HomeworkTask
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.jsoup.Jsoup
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 
 internal const val LOGIN_URL = "https://passport2.chaoxing.com/login?fid=&newversion=true&refer=https%3A%2F%2Fi.chaoxing.com"
+
+/** 登录会话仍用 mooc1-api 的 cookie 判断账号；作业与课程都改走 courselisthead 的官方页面。 */
 internal val COURSE_URL = "$MOOC_API/mycourse/backclazzdata?view=json&getTchClazzType=1&mcode=".toHttpUrl()
+
+/** courselisthead「我学的课」标签页自己请求的课程片段（type=2 表示我学的课）。 */
+internal val COURSE_LIST_URL = ("https://mooc1.chaoxing.com/mooc-ans/course/phone/courselistdata" +
+    "?courseFolderId=0&isFiled=0&query=&type=2&queryFile=").toHttpUrl()
+
+/** 官方「任务 → 作业/考试」打开的作业列表页。 */
+internal val WORK_LIST_URL = "https://mooc1.chaoxing.com/work/task-list".toHttpUrl()
 
 internal class LoginRequired : IOException()
 internal open class UnrecognizedPage : IOException()
@@ -31,40 +37,108 @@ internal fun accountId(cookie: String?): String? = cookie?.split(';')?.firstNotN
 
 internal fun currentAccount(): String? = accountId(CookieManager.getInstance().getCookie(COURSE_URL.toString()))
 
-internal class ChaoxingApi(private val load: suspend (HttpUrl) -> String) {
+internal class ChaoxingApi(
+    private val load: suspend (HttpUrl) -> String,
+    private val nowMillis: () -> Long = System::currentTimeMillis,
+) {
+    internal var listStructure: SyncDiagnostic.ListStructure? = null
+        private set
     companion object {
-        fun forAndroid(userAgent: String, onRedirect: () -> Unit = {}) =
-            ChaoxingApi { loadChaoxingPage(it, userAgent, onRedirect) }
+        fun forAndroid(
+            userAgent: String,
+            onRedirect: () -> Unit = {},
+            onResponse: (WorkListResponse) -> Unit = {},
+        ) = ChaoxingApi(load = { loadChaoxingPage(it, userAgent, onRedirect, onResponse) })
     }
 
-    data class Snapshot(val courses: Int, val tasks: List<HomeworkTask>)
+    data class Snapshot(val courses: Int, val tasks: List<HomeworkTask>, val syncedAtMillis: Long = 0)
 
-    suspend fun fetchCourses(): List<Course> = parseCourses(load(COURSE_URL))
+    data class Progress(val stage: SyncDiagnostic.Stage?, val index: Int = 0, val total: Int = 0) {
+        fun displayText(): String = when (stage) {
+            null -> "正在读取课程列表"
+            SyncDiagnostic.Stage.WORK_LIST -> "正在读取第 $index/$total 门课"
+            SyncDiagnostic.Stage.WORK_DETAIL -> "正在读取第 $index/$total 项详情"
+        }
+    }
+
+    suspend fun fetchCourses(): List<Course> = parseCourseList(load(COURSE_LIST_URL))
+
+    private fun workListUrl(course: Course, page: Int): HttpUrl {
+        val builder = WORK_LIST_URL.newBuilder()
+            .addQueryParameter("courseId", course.courseId)
+            .addQueryParameter("classId", course.classId)
+            .addQueryParameter("vx", "1")
+        if (page > 1) builder.addQueryParameter("pageNum", page.toString())
+        return builder.build()
+    }
 
     internal suspend fun fetchWorkList(course: Course): List<HomeworkTask> {
-        val url = "$MOOC_API/phone/moocAnalysis/workList".toHttpUrl().newBuilder()
-            .addQueryParameter("courseId", course.courseId)
-            .addQueryParameter("classId", course.classId).build()
-        return HtmlParsers.parseWorkList(load(url), course.courseId, course.classId, course.name)
+        listStructure = null
+        val first = workListUrl(course, 1)
+        val html = load(first)
+        listStructure = HtmlParsers.listStructure(html)
+        val page = HtmlParsers.parseTaskListPage(html, course.courseId, course.classId, course.name, first.toString())
+        if (page.empty) return emptyList()
+        // 第 1 页的 #totalPage 是唯一的完整根证据；缺失就不宣称读完了。
+        if (page.totalPage < 1) throw UnrecognizedWorkList(SyncDiagnostic.Reason.Category.LIST_INCOMPLETE)
+        val tasks = linkedMapOf<String, HomeworkTask>()
+        fun merge(rows: List<HomeworkTask>) {
+            for (task in rows) {
+                val previous = tasks.putIfAbsent(task.key, task)
+                if (previous != null && previous.status != task.status) {
+                    throw UnrecognizedWorkList(SyncDiagnostic.Reason.Category.LIST_STATUS_CONFLICT)
+                }
+            }
+        }
+        merge(page.tasks)
+        for (number in 2..page.totalPage) {
+            val url = workListUrl(course, number)
+            val body = load(url)
+            val next = HtmlParsers.parseTaskListPage(body, course.courseId, course.classId, course.name, url.toString())
+            if (next.empty || next.tasks.isEmpty()) throw UnrecognizedWorkList(SyncDiagnostic.Reason.Category.LIST_INCOMPLETE)
+            if (next.totalPage > 0 && next.totalPage != page.totalPage) {
+                throw UnrecognizedWorkList(SyncDiagnostic.Reason.Category.LIST_INCOMPLETE)
+            }
+            val before = tasks.size
+            merge(next.tasks)
+            // 续页没有带出新作业，说明分页没有真正推进（重复返回同一页或空页）。
+            if (tasks.size == before) throw UnrecognizedWorkList(SyncDiagnostic.Reason.Category.LIST_INCOMPLETE)
+        }
+        return tasks.values.toList()
     }
 
-    suspend fun fetch(): Snapshot {
+    suspend fun fetch(): Snapshot = fetch {}
+
+    suspend fun fetch(onProgress: (Progress) -> Unit): Snapshot {
+        coroutineContext.ensureActive()
+        onProgress(Progress(null))
         val courses = fetchCourses()
         val tasks = linkedMapOf<String, HomeworkTask>()
         for ((index, course) in courses.withIndex()) {
             coroutineContext.ensureActive()
+            onProgress(Progress(SyncDiagnostic.Stage.WORK_LIST, index + 1, courses.size))
             val rows = readPart(SyncDiagnostic.Stage.WORK_LIST, index, courses.size) { fetchWorkList(course) }
             rows.filter(HomeworkTask::isTodo).forEach { tasks.putIfAbsent(it.key, it) }
         }
         val details = tasks.values.mapIndexed { index, task ->
             coroutineContext.ensureActive()
-            if (task.url.isEmpty()) return@mapIndexed task
+            listStructure = null
+            onProgress(Progress(SyncDiagnostic.Stage.WORK_DETAIL, index + 1, tasks.size))
             readPart(SyncDiagnostic.Stage.WORK_DETAIL, index, tasks.size) {
-                val detail = HtmlParsers.parseWorkDetail(load(task.url.toHttpUrl()), task.publishText)
-                task.copy(deadline = detail.deadline, deadlineText = detail.deadlineText)
+                val detail = HtmlParsers.parseWorkDetail(
+                    load(task.url.toHttpUrl()), task.publishText, nowMillis(), task.remainingMillis,
+                )
+                task.copy(
+                    deadline = detail.deadline,
+                    deadlineText = if (detail.deadline > 0) detail.deadlineText else detail.deadlineText.ifBlank { task.deadlineText },
+                )
             }
         }
-        return Snapshot(courses.size, details.sortedWith(compareBy({ it.deadline.takeIf { at -> at > 0 } ?: Long.MAX_VALUE }, { it.title })))
+        return Snapshot(
+            courses.size,
+            details.sortedWith(compareBy({ it.deadline.takeIf { at -> at > 0 } ?: Long.MAX_VALUE }, { it.title })),
+            syncedAtMillis = nowMillis(),
+        )
     }
 
     private suspend inline fun <T> readPart(
@@ -82,57 +156,35 @@ internal class ChaoxingApi(private val load: suspend (HttpUrl) -> String) {
     }
 }
 
-internal fun parseCourses(body: String): List<Course> {
-    val root = runCatching { Json.parseToJsonElement(body) }.getOrNull() as? JsonObject ?: throw UnrecognizedPage()
-    if (root.string("result") != "1") {
-        if (Regex("未登录|请登录|重新登录|登录失效|login", RegexOption.IGNORE_CASE).containsMatchIn(root.string("msg"))) {
-            throw LoginRequired()
-        }
-        throw UnrecognizedPage()
+internal fun parseCourseList(html: String): List<Course> {
+    if (html.isBlank()) throw UnrecognizedPage()
+    val doc = Jsoup.parse(html)
+    if (doc.selectFirst("input[type=password]") != null) throw LoginRequired()
+    if (Regex("请登录|登录已失效|重新登录").containsMatchIn(doc.text())) throw LoginRequired()
+    val courses = doc.select("li[courseid]").map { item ->
+        val courseId = item.attr("courseid").trim()
+        val classId = item.attr("clazzid").trim()
+        // 有课程条目却缺班级编号时不能静默跳过，否则会少读课程。
+        if (courseId.isEmpty() || classId.isEmpty()) throw UnrecognizedPage()
+        val name = item.selectFirst(".courseName")?.text()?.trim().orEmpty()
+        Course(courseId, classId, name)
     }
-    val channels = root["channelList"] as? JsonArray ?: throw UnrecognizedPage()
-    val courses = buildList {
-        for (entry in channels) {
-            val channel = entry as? JsonObject ?: throw UnrecognizedPage()
-            val content = when (val value = channel["content"]) {
-                is JsonObject -> value
-                is JsonPrimitive -> runCatching { Json.parseToJsonElement(value.content) as? JsonObject }.getOrNull()
-                else -> null
-            } ?: throw UnrecognizedPage()
-            val data = (content["course"] as? JsonObject)?.get("data") as? JsonArray
-            if (!data.isNullOrEmpty()) {
-                val classId = content.string("id").ifEmpty { channel.string("key") }
-                if (classId.isBlank()) throw UnrecognizedPage()
-                for (entry in data) {
-                    val item = entry as? JsonObject ?: throw UnrecognizedPage()
-                    val id = item.string("id")
-                    if (id.isBlank()) throw UnrecognizedPage()
-                    add(Course(id, classId, item.string("name")))
-                }
-            } else {
-                val id = content.string("id")
-                val classes = content["clazz"] as? JsonArray ?: throw UnrecognizedPage()
-                if (id.isBlank() || classes.isEmpty()) throw UnrecognizedPage()
-                for (entry in classes) {
-                    val item = entry as? JsonObject ?: throw UnrecognizedPage()
-                    val classId = item.string("id")
-                    if (classId.isBlank()) throw UnrecognizedPage()
-                    add(Course(id, classId, content.string("name")))
-                }
-            }
-        }
-    }
+    // 空的课程片段无法区分“没有课”与“页面未加载”，不拿它覆盖旧结果。
+    if (courses.isEmpty()) throw UnrecognizedPage()
     return courses.distinctBy { it.courseId to it.classId }
 }
-
-private fun JsonObject.string(key: String) = (get(key) as? JsonPrimitive)?.content?.takeUnless { it == "null" }.orEmpty()
 
 private val http = OkHttpClient.Builder()
     .followRedirects(false)
     .callTimeout(20, TimeUnit.SECONDS)
     .build()
 
-private suspend fun loadChaoxingPage(url: HttpUrl, userAgent: String, onRedirect: () -> Unit): String = runInterruptible(Dispatchers.IO) {
+private suspend fun loadChaoxingPage(
+    url: HttpUrl,
+    userAgent: String,
+    onRedirect: () -> Unit,
+    onResponse: (WorkListResponse) -> Unit,
+): String = runInterruptible(Dispatchers.IO) {
     var target = url
     val cookies = CookieManager.getInstance()
     repeat(5) {
@@ -145,6 +197,15 @@ private suspend fun loadChaoxingPage(url: HttpUrl, userAgent: String, onRedirect
             .header("Referer", if (target.encodedPath == COURSE_URL.encodedPath) "https://i.chaoxing.com/" else "https://mooc1.chaoxing.com/")
         cookies.getCookie(target.toString())?.takeIf(String::isNotBlank)?.let { request.header("Cookie", it) }
         http.newCall(request.build()).execute().use { response ->
+            val content = response.body?.contentType()
+            val media = when {
+                content == null -> WorkListResponse.Media.UNSPECIFIED
+                content.type == "text" && content.subtype == "html" ||
+                    content.type == "application" && content.subtype == "xhtml+xml" -> WorkListResponse.Media.HTML
+                content.type == "application" && (content.subtype == "json" || content.subtype.endsWith("+json")) -> WorkListResponse.Media.JSON
+                else -> WorkListResponse.Media.OTHER
+            }
+            onResponse(WorkListResponse(response.code, media))
             if (response.code == 401) throw LoginRequired()
             if (response.isRedirect) {
                 onRedirect()

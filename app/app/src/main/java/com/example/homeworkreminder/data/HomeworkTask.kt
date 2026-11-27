@@ -15,6 +15,8 @@ data class HomeworkTask(
     /** 截止时间（毫秒），0 表示未知 */
     val deadline: Long = 0,
     val deadlineText: String = "",
+    /** 列表页“剩余N小时M分钟”换算的毫秒数；只用于校验详情页年份，不当作截止时间 */
+    val remainingMillis: Long = 0,
 ) {
     val isTodo: Boolean get() = status == TaskStatus.TODO.name
 }
@@ -35,9 +37,10 @@ fun statusFromCode(code: Int?): TaskStatus = when (code) {
 
 /** 只有文字没有 status 属性时的兜底判断 */
 fun statusFromText(text: String): TaskStatus = when {
-    text in setOf("未交", "未提交", "做作业", "继续作答", "去完成", "未完成") -> TaskStatus.TODO
+    text in setOf("未交", "未提交", "做作业", "继续作答", "去完成", "未完成", "待提交", "待交") -> TaskStatus.TODO
     text in setOf("已完成", "已批阅", "完成") -> TaskStatus.GRADED
-    text in setOf("待批阅", "等待教师批阅", "已提交", "已交") -> TaskStatus.SUBMITTED
-    text in setOf("已过期", "过期", "已结束", "已截止") -> TaskStatus.EXPIRED
+    // 待互评/已互评是提交后的同伴互评阶段，仍属于已交，不会再次提醒。
+    text in setOf("待批阅", "等待教师批阅", "已提交", "已交", "待互评", "已互评") -> TaskStatus.SUBMITTED
+    text in setOf("已过期", "过期", "已结束", "已截止", "逾期", "已逾期") -> TaskStatus.EXPIRED
     else -> TaskStatus.UNKNOWN
 }

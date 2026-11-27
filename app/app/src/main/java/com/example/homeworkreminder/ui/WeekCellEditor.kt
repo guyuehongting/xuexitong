@@ -1,0 +1,199 @@
+package com.example.homeworkreminder.ui
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.example.homeworkreminder.schedule.ScheduleRecord
+import com.example.homeworkreminder.schedule.WEEKDAYS
+import com.example.homeworkreminder.schedule.WeeklyCellEdit
+import java.time.format.DateTimeFormatter
+
+private val editorDateFormat = DateTimeFormatter.ofPattern("M/d")
+
+/** 一格里的三项文字与两个字号；字号 null 表示沿用自动字号。 */
+internal data class CellDraft(
+    val name: String = "",
+    val room: String = "",
+    val teacher: String = "",
+    val titleSizeSp: Int? = null,
+    val roomSizeSp: Int? = null,
+) {
+    val blank: Boolean get() = name.isBlank() && room.isBlank() && teacher.isBlank()
+
+    fun trimmed() = copy(name = name.trim(), room = room.trim(), teacher = teacher.trim())
+}
+
+/** 打开一格时显示的初始内容，以及这一格原有的课程（用于判断“没改就不覆盖”和清空后是否需要写空值）。 */
+internal data class CellPrefill(val draft: CellDraft, val fromSavedEdit: Boolean)
+
+internal object WeekEditDraft {
+    const val MIN_SIZE_SP = 8
+    const val MAX_SIZE_SP = 16
+    const val MID_SIZE_SP = 12
+
+    /** 这一格上原有的课程；多门表示冲突格。 */
+    fun occupants(records: List<ScheduleRecord>, day: Int, period: Int): List<ScheduleRecord> =
+        records.filter { it.day == day && period in it.from..it.to }.sortedWith(compareBy({ it.from }, { it.name }))
+
+    /**
+     * 重入优先用手上已有（含刚保存）的编辑；这格没被覆盖时才用当格课程。
+     * 冲突格只预填其中一门，但界面会提示保存后只保留这一门。
+     */
+    fun prefill(edits: List<WeeklyCellEdit>, records: List<ScheduleRecord>, day: Int, period: Int): CellPrefill {
+        val saved = edits.firstOrNull { it.day == day && it.period == period }
+        if (saved != null) return CellPrefill(
+            CellDraft(saved.name, saved.room, saved.teacher, saved.titleSizeSp, saved.roomSizeSp), fromSavedEdit = true,
+        )
+        val first = occupants(records, day, period).firstOrNull() ?: return CellPrefill(CellDraft(), false)
+        return CellPrefill(CellDraft(first.name, first.room, first.teacher), false)
+    }
+
+    /**
+     * 把一格的新内容合并进整周草稿。
+     * 内容与打开时完全一致就原样返回（只点确定不会覆盖，冲突格尤其如此）；
+     * 三项都留空时只在原本有课时写一条空编辑（表示删除），别的格子不受影响。
+     */
+    fun merge(
+        edits: List<WeeklyCellEdit>,
+        day: Int,
+        period: Int,
+        input: CellDraft,
+        prefill: CellPrefill,
+        occupants: List<ScheduleRecord>,
+    ): List<WeeklyCellEdit> {
+        val cell = input.trimmed()
+        if (cell == prefill.draft.trimmed()) return edits
+        val others = edits.filterNot { it.day == day && it.period == period }
+        val keep = !cell.blank || occupants.isNotEmpty()
+        val next = if (keep) others + WeeklyCellEdit(day, period, cell.name, cell.room, cell.teacher, cell.titleSizeSp, cell.roomSizeSp)
+        else others
+        return next.sortedWith(compareBy({ it.day }, { it.period }))
+    }
+
+    /** 字号微调：从自动开始先落到中间值，之后每次 ±1 并夹在 8–16。 */
+    fun step(size: Int?, delta: Int): Int =
+        if (size == null) MID_SIZE_SP else (size + delta).coerceIn(MIN_SIZE_SP, MAX_SIZE_SP)
+}
+
+@Composable
+internal fun WeekCellEditDialog(
+    week: Int,
+    day: Int,
+    period: Int,
+    prefill: CellPrefill,
+    conflicts: Int,
+    dismiss: () -> Unit,
+    confirm: (CellDraft) -> Unit,
+) {
+    var draft by remember(week, day, period) { mutableStateOf(prefill.draft) }
+    val changed = draft.trimmed() != prefill.draft.trimmed()
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("第 $week 周 · ${WEEKDAYS.getOrElse(day - 1) { "" }} 第 $period 节") },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (conflicts > 1) Text(
+                    "这一格原有 $conflicts 门课重叠，保存后只保留下面这门。不做修改直接保存不会改动它。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+                )
+                OutlinedTextField(
+                    draft.name, { draft = draft.copy(name = it.filterNot(Char::isISOControl).take(60)) }, label = { Text("课程名") },
+                    modifier = Modifier.fillMaxWidth(), maxLines = 3,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                )
+                OutlinedTextField(
+                    draft.room, { draft = draft.copy(room = it.filterNot(Char::isISOControl).take(120)) }, label = { Text("地点") },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                )
+                OutlinedTextField(
+                    draft.teacher, { draft = draft.copy(teacher = it.filterNot(Char::isISOControl).take(40)) }, label = { Text("老师") },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                )
+                SizeStep("课程名字号", draft.titleSizeSp, { draft = draft.copy(titleSizeSp = it) })
+                SizeStep("地点字号", draft.roomSizeSp, { draft = draft.copy(roomSizeSp = it) })
+                Text(
+                    if (draft.blank) "三项都留空：保存后清除这一格。"
+                    else "只填地点或老师也可以，课程名会显示为「未命名课程」。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton(onClick = { draft = CellDraft() }, enabled = !draft.blank, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("清空此格")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { confirm(draft) }, enabled = changed || !prefill.fromSavedEdit,
+                modifier = Modifier.heightIn(min = 48.dp)) { Text("保存此格") }
+        },
+        dismissButton = { TextButton(onClick = dismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun SizeStep(label: String, value: Int?, change: (Int?) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyMedium)
+            Text(value?.let { "$it sp" } ?: "自动", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        TextButton(onClick = { change(WeekEditDraft.step(value, -1)) }, enabled = value != WeekEditDraft.MIN_SIZE_SP,
+            modifier = Modifier.heightIn(min = 48.dp)) { Text("A−") }
+        TextButton(onClick = { change(WeekEditDraft.step(value, 1)) }, enabled = value != WeekEditDraft.MAX_SIZE_SP,
+            modifier = Modifier.heightIn(min = 48.dp)) { Text("A+") }
+        TextButton(onClick = { change(null) }, enabled = value != null, modifier = Modifier.heightIn(min = 48.dp)) {
+            Text("自动")
+        }
+    }
+}
+
+/** 编辑模式顶部固定条：取消 / 保存，不随课表滚动。 */
+@Composable
+internal fun WeekEditTopBar(
+    week: Int,
+    weekStart: java.time.LocalDate?,
+    saving: Boolean,
+    dirty: Boolean,
+    notice: String?,
+    cancel: () -> Unit,
+    save: () -> Unit,
+) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 2.dp) {
+        Column {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = cancel, enabled = !saving, modifier = Modifier.heightIn(min = 48.dp)) { Text("取消") }
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("第 $week 周 · 编辑课表", style = MaterialTheme.typography.titleSmall, textAlign = TextAlign.Center)
+                    weekStart?.let {
+                        Text(
+                            "${it.format(editorDateFormat)}–${it.plusDays(6).format(editorDateFormat)}",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+                Button(onClick = save, enabled = !saving && dirty, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(if (saving) "保存中…" else "保存")
+                }
+            }
+            if (saving) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (notice != null) Text(
+                notice,
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+    }
+}

@@ -1,6 +1,10 @@
 package com.example.homeworkreminder.schedule
 
 import java.io.OutputStream
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.util.zip.ZipInputStream
+import kotlinx.serialization.json.Json
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -12,20 +16,58 @@ internal object ScheduleWorkbook {
     private const val CT = "application/vnd.openxmlformats-officedocument.spreadsheetml."
     private const val DECL = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
 
-    fun write(review: ScheduleReview, week: Int, output: OutputStream) {
+    private const val REVIEW_PART = "schedule/review.json"
+
+    fun read(bytes: ByteArray): ScheduleReview {
+        try {
+            ZipInputStream(bytes.inputStream()).use { zip ->
+                val buffer = ByteArray(8192)
+                var remaining = 16 * MAX_SCHEDULE_BYTES
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    val snapshot = if (entry.name == REVIEW_PART) ByteArrayOutputStream() else null
+                    while (true) {
+                        val count = zip.read(buffer)
+                        if (count < 0) break
+                        remaining -= count
+                        if (remaining < 0) throw ScheduleImportError("Excel 展开后过大。")
+                        snapshot?.write(buffer, 0, count)
+                    }
+                    if (snapshot != null) {
+                        val review = Json.decodeFromString<ScheduleReview>(snapshot.toString("UTF-8"))
+                        require(review.totalWeeks in 1..60 && review.records.size <= 2000)
+                        require(review.termStart == null || runCatching { java.time.LocalDate.parse(review.termStart) }.isSuccess)
+                        return ScheduleImport.normalizeStored(review)
+                    }
+                }
+            }
+        } catch (e: ScheduleImportError) {
+            throw e
+        } catch (_: IOException) {
+            throw ScheduleImportError("Excel 文件损坏，无法读取。")
+        } catch (_: IllegalArgumentException) {
+            throw ScheduleImportError("Excel 内的课表数据无效。")
+        }
+        throw ScheduleImportError("请选择本应用导出的 Excel，或教务系统导出的 XLS。")
+    }
+
+    /** [weekRecords] 是第 [week] 周的展示内容（可带逐格编辑）；留空则直接用原课表。 */
+    fun write(review: ScheduleReview, week: Int, output: OutputStream, weekRecords: List<ScheduleRecord>? = null) {
         require(week in 1..review.totalWeeks)
         ZipOutputStream(output).use { zip ->
+            zip.part(REVIEW_PART, Json.encodeToString(ScheduleReview.serializer(), review))
             zip.part("[Content_Types].xml", """
                 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
                 <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
                 <Default Extension="xml" ContentType="application/xml"/>
+                <Override PartName="/$REVIEW_PART" ContentType="application/json"/>
                 <Override PartName="/xl/workbook.xml" ContentType="${CT}sheet.main+xml"/>
                 <Override PartName="/xl/styles.xml" ContentType="${CT}styles+xml"/>
                 <Override PartName="/xl/worksheets/sheet1.xml" ContentType="${CT}worksheet+xml"/>
                 <Override PartName="/xl/worksheets/sheet2.xml" ContentType="${CT}worksheet+xml"/>
                 </Types>
             """)
-            zip.part("_rels/.rels", relationships("officeDocument" to "xl/workbook.xml"))
+            zip.part("_rels/.rels", relationships("officeDocument" to "xl/workbook.xml", "https://profer.app/relationships/schedule-review" to REVIEW_PART))
             zip.part("xl/workbook.xml", """
                 <workbook xmlns="$MAIN" xmlns:r="$REL"><bookViews><workbookView/></bookViews><sheets>
                 <sheet name="周课表" sheetId="1" r:id="rId1"/>
@@ -35,31 +77,30 @@ internal object ScheduleWorkbook {
             zip.part("xl/_rels/workbook.xml.rels", relationships(
                 "worksheet" to "worksheets/sheet1.xml", "worksheet" to "worksheets/sheet2.xml", "styles" to "styles.xml"))
             zip.part("xl/styles.xml", styles())
-            zip.part("xl/worksheets/sheet1.xml", weeklySheet(review, week))
+            zip.part("xl/worksheets/sheet1.xml", weeklySheet(review, week, weekRecords ?: review.inWeek(week)))
             zip.part("xl/worksheets/sheet2.xml", detailSheet(review))
         }
     }
 
     private fun relationships(vararg entries: Pair<String, String>) = entries.mapIndexed { i, (type, target) ->
-        """<Relationship Id="rId${i + 1}" Type="$REL/$type" Target="$target"/>"""
+        """<Relationship Id="rId${i + 1}" Type="${if (type.startsWith("https://")) type else "$REL/$type"}" Target="$target"/>"""
     }.joinToString("", """<Relationships xmlns="$PACKAGE_REL">""", "</Relationships>")
 
-    private fun weeklySheet(review: ScheduleReview, week: Int): String {
-        val active = review.inWeek(week).groupBy { it.day }
-        val max = maxOf(review.periods.maxOfOrNull { it.n } ?: 0, review.records.filter { it.canPlace }.maxOfOrNull { it.to } ?: 0)
+    private fun weeklySheet(review: ScheduleReview, week: Int, records: List<ScheduleRecord>): String {
+        val active = records.groupBy { it.day }
         val title = "${review.term} · 第 $week 周" + (review.weekStart(week)?.let { "（$it 至 ${it.plusDays(6)}）" } ?: "")
         return sheet(listOf(9, 17) + List(7) { 22 }, top = 2, tail = "<mergeCells count=\"1\"><mergeCell ref=\"A1:I1\"/></mergeCells>") {
             row(1, listOf(title), 1, 27)
             row(2, listOf("节次", "时间") + WEEKDAYS, 1, 23)
-            for (p in 1..max) {
+            for (p in 1..SchoolPeriods.count) {
                 val entries = (1..7).map { day -> active[day].orEmpty().filter { p in it.from..it.to } }
                 val values = entries.map { onSlot -> onSlot.joinToString("\n") { lesson ->
                     listOf(lesson.name, lesson.room).filter { it.isNotBlank() }.joinToString(" · ")
                 } }
-                row(p + 2, listOf(p.toString(), review.periods.firstOrNull { it.n == p }?.time.orEmpty()) + values,
+                row(p + 2, listOf(p.toString(), schoolPeriodLabel(p)) + values,
                     style = 2, height = (entries.maxOf { it.size } * 17).coerceIn(24, 96), highlighted = entries.mapIndexedNotNull { i, a -> (i + 2).takeIf { a.size > 1 } }.toSet())
             }
-            if (active.isEmpty()) row(max + 3, listOf("本周无排课"), 2, 24)
+            if (active.isEmpty()) row(SchoolPeriods.count + 3, listOf("本周无排课"), 2, 24)
         }
     }
 
@@ -111,7 +152,10 @@ internal object ScheduleWorkbook {
     }
 
     private fun ZipOutputStream.part(name: String, content: String) {
-        putNextEntry(ZipEntry(name)); write((DECL + content.trim()).toByteArray(Charsets.UTF_8)); closeEntry()
+        putNextEntry(ZipEntry(name))
+        val prefix = if (name == REVIEW_PART) "" else DECL
+        write((prefix + content.trim()).toByteArray(Charsets.UTF_8))
+        closeEntry()
     }
 
     private fun styles() = """

@@ -13,6 +13,7 @@
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
 
         <activity android:name=".ui.LoginActivity" android:exported="false" />
+        <activity android:name=".ui.HomeworkWebActivity" android:exported="false" />
 
         <activity
             android:name=".MainActivity"

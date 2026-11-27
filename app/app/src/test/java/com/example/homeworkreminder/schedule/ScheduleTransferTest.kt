@@ -48,7 +48,8 @@ class ScheduleTransferTest {
         val review = ScheduleImport.decode(bytes)
         assertEquals("2030-2031-1", review.term)
         assertEquals(6, review.totalWeeks)
-        assertEquals(listOf("08:00–08:45", "09:00–09:45", "10:00–10:45"), review.periods.map { it.time })
+        assertEquals(11, review.periods.size)
+        assertEquals("20:20–21:05", review.periods.last().time)
         assertEquals(1, review.duplicateCount)
         assertEquals(3, review.placed)
         assertEquals(0, review.conflicts)
@@ -84,7 +85,7 @@ class ScheduleTransferTest {
         assertEquals(listOf("周课表", "核对明细"), parts.getValue("xl/workbook.xml").tags("sheet").map { it.getAttribute("name") })
         val weekly = parts.getValue(SHEET1)
         assertEquals("2030-2031-1 · 第 3 周（2030-09-16 至 2030-09-22）", weekly.cell("A1").textContent)
-        assertEquals("08:00–08:45", weekly.cell("B3").textContent)
+        assertEquals("08:30–09:15", weekly.cell("B3").textContent)
         val monday = weekly.cell("C3")
         assertEquals("inlineStr", monday.getAttribute("t"))
         assertEquals(setOf("=1+2 · A&B <101>", "虚构区间课 · B202"), monday.textContent.lines().toSet())
@@ -102,6 +103,66 @@ class ScheduleTransferTest {
         val anomalyRow = details.tags("c").single { it.textContent == "异常" }.getAttribute("r").drop(1)
         assertEquals(review.records.single { !it.canPlace }.raw, details.cell("K$anomalyRow").textContent)
         for (sheet in listOf(weekly, details)) assertTrue(sheet.tags("f").isEmpty())
+    }
+
+    @Test
+    fun schoolGridKeepsEleventhSlotAndRetainsEleventhToTwelfthRowsAsAnomalies() {
+        val eleven = "晚课甲 / (203020311)T009 / 教师 / 【1-2】, R101"
+        val crossing = "晚课乙 / (203020311)T010 / 教师 / 【1-2】, R102"
+        val twelfth = "晚课丙 / (203020311)T011 / 教师 / 【1-2】, R103"
+        val cells = buildList {
+            add(Triple(0, 0, "2030–2031 学年 第一学期"))
+            listOf("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日").forEachIndexed { i, day ->
+                add(Triple(1, i + 2, day))
+            }
+            (1..12).forEach { n ->
+                add(Triple(n + 1, 0, n.toString()))
+                add(Triple(n + 1, 1, "%02d:%02d-%02d:%02d".format(8 + n / 2, n % 2 * 30, 8 + n / 2, 45 + n % 2 * 5)))
+            }
+            add(Triple(12, 2, eleven))
+            add(Triple(12, 3, crossing)) // merged down into row 13 = 第 12 节
+            add(Triple(13, 4, twelfth))
+        }
+        val review = ScheduleImport.decode(schoolSheet(cells, periods = 12, merges = listOf(listOf(12, 13, 3))))
+        assertEquals(11, review.periods.size)
+        assertEquals("20:20–21:05", review.periods.last().time)
+        assertEquals(1, review.placed)
+        assertEquals("11", review.records.single { it.canPlace }.periodLabel)
+        val anomalies = review.records.filter { it.error.isNotEmpty() }
+        assertEquals(2, anomalies.size)
+        assertEquals(setOf("11–12", "12"), anomalies.map { it.periodLabel }.toSet())
+        assertTrue(anomalies.all { it.error.contains("仅支持 1–11 节") })
+        assertEquals(setOf(crossing, twelfth), anomalies.map { it.raw }.toSet())
+        assertTrue(anomalies.all { it.weeks == listOf(1, 2) })
+        assertEquals(listOf("晚课甲", "晚课乙", "晚课丙"), review.records.map { it.name })
+        val exported = export(review, 1)
+        assertEquals("20:20–21:05", exported.getValue(SHEET1).cell("B13").textContent)
+    }
+
+    @Test
+    fun preservesOutOfRangeRowsInNewAndLegacySourcesAndExcelRoundTrip() {
+        val source = ScheduleImport.fromJson("""{
+            "term":"2030-2031-1","totalWeeks":2,"courses":[{"name":"晚课","teacher":"教师","blocks":[
+                {"day":1,"from":11,"to":11,"weeks":[[1,2]],"room":"A"},
+                {"day":1,"from":11,"to":12,"weeks":[[1,2]],"room":"B"},
+                {"day":1,"from":12,"to":12,"weeks":[[1,2]],"room":"C"}
+            ]}]}
+        """)
+        assertEquals(2, source.anomalies)
+        assertEquals(1, source.placed)
+        assertEquals(0, source.conflicts)
+        val legacy = source.copy(periods = listOf(PeriodDto(12, "21:10–21:55")),
+            records = source.records.map { it.copy(error = "", conflictWeeks = listOf(1)) })
+        assertEquals(source, ScheduleImport.normalizeStored(legacy))
+        val sheets = export(source, 1)
+        val weekly = sheets.getValue(SHEET1)
+        assertEquals(13, weekly.tags("row").size)
+        assertEquals("20:20–21:05", weekly.cell("B13").textContent)
+        assertEquals("晚课 · A", weekly.cell("C13").textContent)
+        assertTrue(sheets.getValue(SHEET2).tags("t").any { it.textContent == "11–12" })
+        val output = ByteArrayOutputStream()
+        ScheduleWorkbook.write(source, 1, output)
+        assertEquals(source, ScheduleImport.decode(output.toByteArray()))
     }
 
     private fun jsonReview(): ScheduleReview {
@@ -129,7 +190,7 @@ class ScheduleTransferTest {
             ZipInputStream(out.toByteArray().inputStream()).use { zip ->
                 while (true) {
                     val entry = zip.nextEntry ?: break
-                    put(entry.name, parser.parse(zip.readBytes().inputStream()))
+                    if (entry.name.endsWith(".xml") || entry.name.endsWith(".rels")) put(entry.name, parser.parse(zip.readBytes().inputStream()))
                     zip.closeEntry()
                 }
             }
@@ -162,6 +223,11 @@ class ScheduleTransferTest {
                 add(Triple(2, 3, "待核对 & <原文>"))
             }
         }
+        return schoolSheet(cells)
+    }
+
+    private fun schoolSheet(cells: List<Triple<Int, Int, String>>, periods: Int = 3,
+                            merges: List<List<Int>> = emptyList()): ByteArray {
         val strings = cells.map { it.third }.distinct()
         val sst = ByteArrayOutputStream().apply {
             write(le(8).putInt(cells.size).putInt(strings.size).array())
@@ -187,8 +253,14 @@ class ScheduleTransferTest {
         for ((row, col, text) in cells) {
             record(0x00fd, le(10).short(row).short(col).short(0).putInt(strings.indexOf(text)).array())
         }
-        for (period in 1..3) {
+        for (period in 1..periods) {
             record(0x0203, le(14).short(period + 1).short(0).short(0).putDouble(period.toDouble()).array())
+        }
+        if (merges.isNotEmpty()) {
+            val payload = le(2 + 8 * merges.size).short(merges.size)
+            merges.forEach { (first, last, column) -> payload.putShort(first.toShort()).putShort(last.toShort())
+                .putShort(column.toShort()).putShort(column.toShort()) }
+            record(0x00e5, payload.array())
         }
         record(0x000a)
 

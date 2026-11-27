@@ -12,6 +12,7 @@ internal data class HomeworkCache(
     private val owner: String,
     val courses: Int,
     val tasks: List<Entry>,
+    val syncedAtMillis: Long? = null,
 ) {
     @Serializable
     data class Entry(
@@ -37,6 +38,7 @@ internal data class HomeworkCache(
                     reminderId = ownerKey("reminder\u0000$account\u0000${task.key}"),
                 )
             },
+            syncedAtMillis = snapshot.syncedAtMillis.takeIf { it > 0 },
         )
 
         fun decode(value: String?): HomeworkCache? = value?.let {

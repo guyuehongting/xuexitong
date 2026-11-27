@@ -36,7 +36,7 @@ data class Schedule(
      * 这样“同一门课被拆成好几格”会显示成一个大方格。
      */
     fun blocksIn(week: Int): List<Lesson> =
-        lessons.filter { week in it.weeks }
+        lessons.filter { week in it.weeks && isSchoolPeriodRange(it.fromPeriod, it.toPeriod) }
             .groupBy { it.day to it.courseName }
             .flatMap { (_, sameCourse) ->
                 val sorted = sameCourse.sortedBy { it.fromPeriod }
@@ -83,7 +83,7 @@ object ScheduleParser {
             term = dto.term,
             termStart = LocalDate.parse(dto.termStart, DateTimeFormatter.ISO_DATE),
             totalWeeks = dto.totalWeeks,
-            periods = dto.periods.map { Period(it.n, it.time) }.sortedBy { it.n },
+            periods = schoolPeriodDtos().map { Period(it.n, it.time) },
             lessons = lessons,
         )
     }

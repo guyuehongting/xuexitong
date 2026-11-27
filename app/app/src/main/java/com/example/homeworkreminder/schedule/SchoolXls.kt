@@ -7,7 +7,7 @@ import java.nio.ByteOrder
 internal object SchoolXls {
     private const val END = -2
     private val signature = byteArrayOf(0xD0.toByte(), 0xCF.toByte(), 0x11, 0xE0.toByte(), 0xA1.toByte(), 0xB1.toByte(), 0x1A, 0xE1.toByte())
-    data class Cell(val row: Int, val col: Int, val text: String)
+    data class Cell(val row: Int, val col: Int, val text: String, val lastRow: Int = row)
 
     fun matches(bytes: ByteArray) = bytes.size >= 8 && bytes.copyOfRange(0, 8).contentEquals(signature)
 
@@ -102,14 +102,35 @@ internal object SchoolXls {
             List(size) { reader.readString() }
         } else emptyList()
         // Inspect each worksheet independently; coordinates repeat across worksheets.
-        val sheets = mutableListOf<MutableList<Cell>>()
+        val sheets = mutableListOf<List<Cell>>()
         var sheet: MutableList<Cell>? = null
+        val verticalMerges = mutableMapOf<Pair<Int, Int>, Int>()
         for ((id, data) in records) {
             when (id) {
                 0x0809 -> if (data.u16(2) == 0x0010) {
-                    sheet = mutableListOf<Cell>().also(sheets::add)
+                    sheet = mutableListOf()
+                    verticalMerges.clear()
                 }
-                0x000a -> sheet = null
+                0x000a -> {
+                    sheet?.let { cells ->
+                        sheets.add(cells.map { cell ->
+                            cell.copy(lastRow = verticalMerges[cell.row to cell.col] ?: cell.row)
+                        })
+                    }
+                    sheet = null
+                }
+                0x00e5 -> if (sheet != null) {
+                    val count = data.u16(0)
+                    require(data.capacity() == 2 + 8 * count)
+                    repeat(count) { index ->
+                        val offset = 2 + 8 * index
+                        val firstRow = data.u16(offset)
+                        val lastRow = data.u16(offset + 2)
+                        val firstCol = data.u16(offset + 4)
+                        val lastCol = data.u16(offset + 6)
+                        if (lastRow > firstRow && firstCol == lastCol) verticalMerges[firstRow to firstCol] = lastRow
+                    }
+                }
                 else -> if (sheet != null) readCell(id, data, strings, sheet)
             }
         }

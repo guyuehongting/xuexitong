@@ -9,7 +9,7 @@ internal val WEEKDAYS = listOf("星期一", "星期二", "星期三", "星期四
 internal const val MAX_SCHEDULE_BYTES = 2 * 1024 * 1024
 private const val MAX_RECORDS = 2000
 private const val MAX_WEEK = 60
-private const val MAX_PERIOD = 24
+private val periodIssue get() = "节次无效（仅支持 1–${SchoolPeriods.count} 节）"
 
 @Serializable
 internal data class ScheduleReview(
@@ -45,7 +45,7 @@ internal data class ScheduleRecord(
     val error: String = "",
     val conflictWeeks: List<Int> = emptyList(),
 ) {
-    val canPlace get() = name.isNotEmpty() && day in 1..7 && from in 1..MAX_PERIOD && to in from..MAX_PERIOD && weeks.isNotEmpty()
+    val canPlace get() = name.isNotEmpty() && day in 1..7 && isSchoolPeriodRange(from, to) && weeks.isNotEmpty()
     val status get() = when {
         error.isNotEmpty() && conflictWeeks.isNotEmpty() -> "异常 / 冲突"
         error.isNotEmpty() -> "异常"
@@ -69,6 +69,7 @@ internal object ScheduleImport {
 
     fun decode(bytes: ByteArray, reference: ScheduleReview? = null): ScheduleReview {
         if (bytes.size > MAX_SCHEDULE_BYTES) throw ScheduleImportError("课表文件超过 2 MB。")
+        if (bytes.size >= 4 && bytes[0] == 80.toByte() && bytes[1] == 75.toByte()) return ScheduleWorkbook.read(bytes)
         return if (SchoolXls.matches(bytes)) {
             val cells = try { SchoolXls.read(bytes) } catch (_: IllegalArgumentException) {
                 throw ScheduleImportError("无法读取该 XLS。请重新下载未加密的教务课表。")
@@ -78,7 +79,7 @@ internal object ScheduleImport {
             fromCells(cells, reference)
         } else {
             val text = bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF").trimStart()
-            if (!text.startsWith('{')) throw ScheduleImportError("仅支持教务课表 .xls 或项目格式 .json。")
+            if (!text.startsWith('{')) throw ScheduleImportError("仅支持教务课表 .xls、本应用导出的 .xlsx 或项目格式 .json。")
             fromJson(text)
         }
     }
@@ -94,11 +95,6 @@ internal object ScheduleImport {
         val total = root["totalWeeks"].number()
         val courses = root["courses"] as? JsonArray ?: throw ScheduleImportError("JSON 缺少课程列表。")
         if (term.isBlank() || term.length > 80 || total !in 1..MAX_WEEK) throw ScheduleImportError("请检查学期和总周数（1–60）。")
-        val periods = (root["periods"] as? JsonArray).orEmpty().mapNotNull {
-            val obj = it as? JsonObject ?: return@mapNotNull null
-            val n = obj["n"].number()
-            if (n in 1..MAX_PERIOD) PeriodDto(n, obj["time"].text().clean()) else null
-        }
         val records = buildList {
             for (course in courses) {
                 if (size >= MAX_RECORDS) throw ScheduleImportError("课表记录超过 $MAX_RECORDS 条。")
@@ -124,7 +120,7 @@ internal object ScheduleImport {
                 }
             }
         }
-        return review(term, date?.toString(), total, periods, records, mergeSchoolSlots = false)
+        return review(term, date?.toString(), total, records, mergeSchoolSlots = false)
     }
 
     fun fromCells(cells: List<SchoolXls.Cell>, reference: ScheduleReview? = null): ScheduleReview {
@@ -141,7 +137,7 @@ internal object ScheduleImport {
             for (c in cols.filter { it.col < days.keys.min() }) {
                 val n = c.text.trim().toIntOrNull() ?: continue
                 val time = cols.firstOrNull { it.col == c.col + 1 && it.col < days.keys.min() }?.let { periodTime.find(it.text) }
-                if (n in 1..MAX_PERIOD && time != null) return@mapNotNull r to PeriodDto(n, "${time.groupValues[1]}–${time.groupValues[2]}")
+                if (n > 0 && time != null) return@mapNotNull r to n
             }
             null
         }.toMap()
@@ -151,7 +147,8 @@ internal object ScheduleImport {
             for (c in cells.filter { it.row > header.key && it.col in days }) {
                 val text = c.text.trim()
                 if (text.isBlank() || text == "-") continue
-                val period = periodByRow[c.row]?.n ?: 0
+                val period = periodByRow[c.row] ?: 0
+                val lastPeriod = periodByRow[c.lastRow] ?: 0
                 if (c.row !in gridRows && !text.contains('★') && !entry.matches(text)) continue // footer outside the grid
                 val pieces = text.split('★').filter { it.isNotBlank() }.ifEmpty { listOf(text) }
                 for (piece in pieces) {
@@ -160,11 +157,11 @@ internal object ScheduleImport {
                     val matching = entry.matchEntire(raw)
                     val day = days.getValue(c.col)
                     if (matching == null) {
-                        add(ScheduleRecord(day = day, from = period, to = period, raw = raw, error = "无法解析教务课表单元格"))
+                        add(ScheduleRecord(day = day, from = period, to = lastPeriod, raw = raw, error = "无法解析教务课表单元格"))
                     } else {
                         val (name, termCode, code, teacher, weeks, room) = matching.destructured
                         val rowTerm = "${termCode.take(4)}-${termCode.substring(4, 8)}-${termCode.last()}"
-                        val record = checkRecord(name.clean(), code.clean(), teacher.clean(), room.clean(), day, period, period,
+                        val record = checkRecord(name.clean(), code.clean(), teacher.clean(), room.clean(), day, period, lastPeriod,
                             parseWeeks(weeks, same?.totalWeeks ?: MAX_WEEK), raw)
                         add(if (term != null && rowTerm != term) record.copy(weeks = emptyList(),
                             error = listOf(record.error, "该行学期 $rowTerm 与表头不符").filter { it.isNotEmpty() }.joinToString("；")) else record)
@@ -178,7 +175,7 @@ internal object ScheduleImport {
         val actualTerm = term ?: inferredTerms.singleOrNull()?.let { "${it.take(4)}-${it.substring(4, 8)}-${it.last()}" }
             ?: throw ScheduleImportError("未能识别学期，请保留教务课表原始表头。")
         val metadata = reference?.takeIf { it.term == actualTerm }
-        return review(actualTerm, metadata?.termStart, maxOf(metadata?.totalWeeks ?: 1, inferred), periodByRow.values.toList(), records, true)
+        return review(actualTerm, metadata?.termStart, maxOf(metadata?.totalWeeks ?: 1, inferred), records, true)
     }
 
     fun parseWeeks(value: String, limit: Int): List<Int> {
@@ -217,13 +214,13 @@ internal object ScheduleImport {
             if (teacher.isBlank()) add("缺少教师")
             if (room.isBlank()) add("缺少教室")
             if (day !in 1..7) add("星期无效")
-            if (from !in 1..MAX_PERIOD || to !in from..MAX_PERIOD) add("节次无效")
+            if (!isSchoolPeriodRange(from, to)) add(periodIssue)
             if (weeks.isEmpty()) add("周次缺失或无效")
         }
         return ScheduleRecord(name, code, teacher, room, day, from, to, weeks, raw, issues.joinToString("；"))
     }
 
-    private fun review(term: String, date: String?, total: Int, periods: List<PeriodDto>, records: List<ScheduleRecord>,
+    private fun review(term: String, date: String?, total: Int, records: List<ScheduleRecord>,
                        mergeSchoolSlots: Boolean): ScheduleReview {
         if (records.size > MAX_RECORDS) throw ScheduleImportError("课表记录超过 $MAX_RECORDS 条。")
         val unique = records.groupBy { if (it.canPlace) it.copy(raw = "") else it }.values.map { copies ->
@@ -240,6 +237,25 @@ internal object ScheduleImport {
                 }
                 blocks
             }
+        val result = withConflicts(arranged)
+            .sortedWith(compareBy({ it.day }, { it.from }, { it.name }, { it.code }))
+        return ScheduleReview(term, date, total, schoolPeriodDtos(), result, records.size - unique.size)
+    }
+
+    /** 旧存档没有节次的时间表；统一成 11 节，越界行只改标注、不丢弃原文。 */
+    fun normalizeStored(review: ScheduleReview): ScheduleReview {
+        val records = review.records.map { row ->
+            // from/to = 0 表示节次行没识别出来，由原有错误说明，不再叠加节次越界。
+            if (isSchoolPeriodRange(row.from, row.to) || (row.from == 0 && row.to == 0 && row.error.isNotEmpty())) row
+            else {
+                val otherIssues = row.error.split("；").filterNot { it.isBlank() || it.startsWith("节次无效") }
+                row.copy(error = (otherIssues + periodIssue).joinToString("；"))
+            }
+        }
+        return review.copy(periods = schoolPeriodDtos(), records = withConflicts(records))
+    }
+
+    private fun withConflicts(arranged: List<ScheduleRecord>): List<ScheduleRecord> {
         // Compare within day+period; count each row once per week, even across several overlapping cells.
         val flagged = List(arranged.size) { sortedSetOf<Int>() }
         val slots = mutableMapOf<Triple<Int, Int, Int>, Int>()
@@ -249,9 +265,7 @@ internal object ScheduleImport {
                 if (first != null) { flagged[first].add(week); flagged[i].add(week) }
             }
         } }
-        val result = arranged.mapIndexed { i, row -> row.copy(conflictWeeks = flagged[i].toList()) }
-            .sortedWith(compareBy({ it.day }, { it.from }, { it.name }, { it.code }))
-        return ScheduleReview(term, date, total, periods.distinctBy { it.n }.sortedBy { it.n }, result, records.size - unique.size)
+        return arranged.mapIndexed { i, row -> row.copy(conflictWeeks = flagged[i].toList()) }
     }
 
     private fun String.clean() = Normalizer.normalize(trim(), Normalizer.Form.NFKC).replace(Regex("\\s+"), " ")

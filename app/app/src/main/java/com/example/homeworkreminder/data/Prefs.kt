@@ -15,20 +15,28 @@ class Prefs private constructor(context: Context) {
     }
 
     @Synchronized
-    internal fun homeworkCache(): HomeworkCache? = HomeworkCache.decode(sp.getString(KEY_HOMEWORK_CACHE, null))
+    internal fun homeworkCache(): HomeworkCache? =
+        HomeworkCache.decode(sp.getString(KEY_HTML_HOMEWORK_CACHE, null))
+            ?: HomeworkCache.decode(sp.getString(KEY_HOMEWORK_CACHE, null))
 
     @Synchronized
-    internal fun saveHomeworkCache(cache: HomeworkCache): Boolean {
-        val previous = sp.getString(KEY_HOMEWORK_CACHE, null)
-        if (sp.edit().putString(KEY_HOMEWORK_CACHE, cache.encode()).commit()) return true
-        // A failed commit can still change the in-memory value.
-        sp.edit().putString(KEY_HOMEWORK_CACHE, previous).apply()
+    internal fun saveHtmlHomeworkCache(cache: HomeworkCache, stillCurrent: () -> Boolean): Boolean =
+        saveSnapshot(KEY_HTML_HOMEWORK_CACHE, cache, stillCurrent)
+
+    private fun saveSnapshot(key: String, cache: HomeworkCache, stillCurrent: () -> Boolean): Boolean {
+        val updated = cache.encode()
+        val previous = sp.getString(key, null)
+        if (!stillCurrent()) return false
+        if (sp.edit().putString(key, updated).commit() && stillCurrent()) return true
+        // Also undo the in-memory write after a failed commit or an invalidated session.
+        sp.edit().putString(key, previous).commit()
         return false
     }
 
     companion object {
         private const val LEGACY_COOKIE_KEY = "cookie"
         private const val KEY_HOMEWORK_CACHE = "homework_snapshot"
+        private const val KEY_HTML_HOMEWORK_CACHE = "homework_snapshot_html_v1"
 
         @Volatile
         private var instance: Prefs? = null
