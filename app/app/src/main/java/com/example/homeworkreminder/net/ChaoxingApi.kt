@@ -31,6 +31,11 @@ internal class LoginRequired : IOException()
 internal open class UnrecognizedPage : IOException()
 internal class UnrecognizedRedirect : UnrecognizedPage()
 
+/** 一次页面响应的事实元信息，只用于同步诊断展示。 */
+internal data class WorkListResponse(val status: Int, val media: Media) {
+    enum class Media(val label: String) { HTML("HTML"), JSON("JSON"), OTHER("其他"), UNSPECIFIED("未声明") }
+}
+
 internal fun accountId(cookie: String?): String? = cookie?.split(';')?.firstNotNullOfOrNull {
     it.trim().takeIf { part -> part.startsWith("_uid=") }?.substringAfter('=')?.takeIf(String::isNotBlank)
 }

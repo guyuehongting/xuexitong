@@ -1,7 +1,6 @@
 package com.example.homeworkreminder
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.os.Bundle
 import android.webkit.WebSettings
@@ -29,14 +28,12 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
-import com.example.homeworkreminder.data.Course
 import com.example.homeworkreminder.data.HomeworkCache
 import com.example.homeworkreminder.data.Prefs
 import com.example.homeworkreminder.net.WorkListResponse
 import com.example.homeworkreminder.net.ChaoxingApi
 import com.example.homeworkreminder.net.HomeworkSync
 import com.example.homeworkreminder.net.currentAccount
-import com.example.homeworkreminder.net.probeWorkList
 import com.example.homeworkreminder.reminder.DEBUG_JOB_ID
 import com.example.homeworkreminder.reminder.EXTRA_REMINDER_JOB
 import com.example.homeworkreminder.reminder.ReminderRuntime
@@ -64,7 +61,6 @@ class MainActivity : ComponentActivity() {
     private var syncJob: Job? = null
     private var syncDiagnostic by mutableStateOf<String?>(null)
     private var cacheAccountUnconfirmed by mutableStateOf(false)
-    private var probing by mutableStateOf(false)
     private var clearingReminderAccount = false
     private var reminderRefresh: Job? = null
     private var reminderError by mutableStateOf<String?>(null)
@@ -107,12 +103,19 @@ class MainActivity : ComponentActivity() {
                 primary = androidx.compose.ui.graphics.Color(0xFF1E6FE8),
                 primaryContainer = androidx.compose.ui.graphics.Color(0xFFDDEBFF),
                 onPrimaryContainer = androidx.compose.ui.graphics.Color(0xFF123D78),
+                tertiary = androidx.compose.ui.graphics.Color(0xFFB45309),
+                tertiaryContainer = androidx.compose.ui.graphics.Color(0xFFFDF0DC),
+                onTertiaryContainer = androidx.compose.ui.graphics.Color(0xFF4A2603),
+                secondaryContainer = androidx.compose.ui.graphics.Color(0xFFE6EEF9),
+                onSecondaryContainer = androidx.compose.ui.graphics.Color(0xFF1B3A5F),
+                errorContainer = androidx.compose.ui.graphics.Color(0xFFFBE9E7),
+                onErrorContainer = androidx.compose.ui.graphics.Color(0xFF601410),
                 surface = androidx.compose.ui.graphics.Color(0xFFF8FAFE),
                 surfaceContainer = androidx.compose.ui.graphics.Color(0xFFEEF3FA),
             )) {
                 Surface(Modifier.fillMaxSize()) {
                     AppRoot(reminderTarget, scheduleEditing, { scheduleEditing = it }, schedule = { modifier, onImmersive ->
-                        ScheduleScreen(signedIn, loginExpired, ::login, modifier, onEditingChange = onImmersive)
+                        ScheduleScreen(loginExpired, ::login, modifier, onEditingChange = onImmersive)
                     }) { modifier ->
                         HomeworkScreen(
                             snapshot, showingCache, signedIn, syncing, error, ::login, ::syncHomework, modifier,
@@ -123,8 +126,6 @@ class MainActivity : ComponentActivity() {
                             loginExpired = loginExpired,
                             diagnostic = syncDiagnostic,
                             cacheAccountUnconfirmed = cacheAccountUnconfirmed,
-                            onProbe = if (BuildConfig.DEBUG) ::selectProbeCourse else null,
-                            probing = probing,
                             reminderTarget = reminderTarget,
                             onReminderTargetShown = { reminderTarget = null },
                             reminderControls = { ReminderControls(reminders, reminderError) },
@@ -182,7 +183,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun login() {
-        if (probing || syncing || clearingReminderAccount) return
+        if (syncing || clearingReminderAccount) return
         clearingReminderAccount = true
         lifecycleScope.launch {
             try {
@@ -204,64 +205,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun selectProbeCourse() {
-        if (!BuildConfig.DEBUG || !signedIn || syncing || probing || clearingReminderAccount) return
-        val activeAccount = account ?: return
-        val userAgent = WebSettings.getDefaultUserAgent(this)
-        probing = true
-        lifecycleScope.launch {
-            try {
-                val courses = ChaoxingApi.forAndroid(userAgent).fetchCourses()
-                if (currentAccount() != activeAccount) {
-                    showProbeNotice("登录状态已变更")
-                } else if (courses.isEmpty()) {
-                    showProbeNotice("未取得可对照的课程")
-                } else {
-                    val labels = courses.mapIndexed { index, course -> "${index + 1}. ${course.name}" }.toTypedArray()
-                    AlertDialog.Builder(this@MainActivity)
-                        .setTitle("选择对照课程")
-                        .setItems(labels) { _, index -> runCourseProbe(courses[index], activeAccount, userAgent) }
-                        .setNeutralButton("复现第 1 门") { _, _ -> runCourseProbe(courses.first(), activeAccount, userAgent) }
-                        .setNegativeButton("取消", null)
-                        .show()
-                }
-            } catch (_: IOException) {
-                showProbeNotice("未能读取课程")
-            } finally {
-                probing = false
-            }
-        }
-    }
-
-    private fun runCourseProbe(course: Course, activeAccount: String, userAgent: String) {
-        if (probing || syncing || !signedIn) return
-        if (account != activeAccount || currentAccount() != activeAccount) {
-            showProbeNotice("登录状态已变更")
-            return
-        }
-        probing = true
-        lifecycleScope.launch {
-            try {
-                val result = probeWorkList(course) { redirect, response -> ChaoxingApi.forAndroid(userAgent, redirect, response) }
-                val message = if (currentAccount() == activeAccount) result.displayText() else "登录状态已变更"
-                showProbeNotice(message)
-            } finally {
-                probing = false
-            }
-        }
-    }
-
-    private fun showProbeNotice(message: String) {
-        if (isFinishing || isDestroyed) return
-        AlertDialog.Builder(this)
-            .setTitle("旧路线单课对照")
-            .setMessage(message)
-            .setPositiveButton("关闭", null)
-            .show()
-    }
-
     private fun syncHomework() {
-        if (!signedIn || syncing || probing || clearingReminderAccount) return
+        if (!signedIn || syncing || clearingReminderAccount) return
         val activeAccount = account ?: return
         syncing = true
         syncProgress = "正在读取课程列表"

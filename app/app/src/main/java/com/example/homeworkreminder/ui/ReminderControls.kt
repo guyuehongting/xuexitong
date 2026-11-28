@@ -7,6 +7,16 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -18,7 +28,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import com.example.homeworkreminder.BuildConfig
 import com.example.homeworkreminder.reminder.ReminderRuntime
 import com.example.homeworkreminder.reminder.ReminderState
@@ -62,7 +75,17 @@ internal fun ReminderControls(runtime: ReminderRuntime, reconcileError: String?)
         }
     }
     LaunchedEffect(show) { if (show) refreshPermissions() }
-    TextButton(onClick = { show = true }) { Text("截止提醒") }
+    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+        IconButton(onClick = { show = true }) {
+            Icon(Icons.Outlined.Notifications, contentDescription = "截止提醒")
+        }
+        if (state?.settings?.enabled == true) {
+            Box(
+                Modifier.align(Alignment.TopEnd).offset(x = (-12).dp, y = 12.dp).size(6.dp)
+                    .background(MaterialTheme.colorScheme.primary, CircleShape),
+            )
+        }
+    }
     if (show) {
         val current = state
         if (current == null) {

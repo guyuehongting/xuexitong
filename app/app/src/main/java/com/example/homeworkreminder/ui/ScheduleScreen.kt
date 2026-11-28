@@ -1,7 +1,6 @@
 package com.example.homeworkreminder.ui
 
 import android.net.Uri
-import android.webkit.WebSettings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -13,11 +12,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.example.homeworkreminder.net.ChaoxingScheduleApi
-import com.example.homeworkreminder.net.HttpStatusFailure
-import com.example.homeworkreminder.net.LoginRequired
-import com.example.homeworkreminder.net.UnrecognizedPage
-import com.example.homeworkreminder.net.currentAccount
 import com.example.homeworkreminder.schedule.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -57,7 +51,6 @@ private val weekDraftSaver: Saver<List<WeeklyCellEdit>?, String> = Saver(
 
 @Composable
 fun ScheduleScreen(
-    signedIn: Boolean,
     loginExpired: Boolean,
     onLogin: () -> Unit,
     modifier: Modifier = Modifier,
@@ -172,44 +165,6 @@ fun ScheduleScreen(
         }
     }
 
-    var onlineNotice by remember { mutableStateOf<String?>(null) }
-    var onlineLoginExpired by remember(signedIn, loginExpired) { mutableStateOf(false) }
-
-    fun importOnline() {
-        if (operation != null || pendingId != null || editSaving || !signedIn || loginExpired || onlineLoginExpired) return
-        operation = "正在读取学习通课表…"
-        error = null
-        exported = null
-        onlineNotice = null
-        scope.launch {
-            try {
-                val account = currentAccount() ?: throw LoginRequired()
-                val review = ChaoxingScheduleApi(WebSettings.getDefaultUserAgent(context)).fetchOnce { progress ->
-                    operation = "正在读取学习通课表 · 第 ${progress.week}/${progress.totalWeeks} 周"
-                }
-                if (currentAccount() != account) throw LoginRequired()
-                val imported = repo.saveOnlineSnapshot(account, review)
-                sources = sources.filterNot { it.id == imported.id } + imported
-                choose(imported)
-                onlineNotice = "已保存 ${review.totalWeeks} 周、${review.records.size} 条课次，可离线查看。"
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: LoginRequired) {
-                onlineLoginExpired = true
-                error = "学习通登录已失效或发生变更。请重新登录，已有课表未改动。"
-            } catch (_: UnrecognizedPage) {
-                error = "学习通没有返回完整、可显示的课表，已有课表未改动。"
-            } catch (e: HttpStatusFailure) {
-                error = if (e.code == 403 || e.code == 429) "学习通限制了本次读取，已有课表未改动。"
-                else "学习通暂时无法读取，已有课表未改动。"
-            } catch (_: Exception) {
-                error = "未能完整读取或保存学习通课表，已有课表未改动。"
-            } finally {
-                operation = null
-            }
-        }
-    }
-
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             operation = "正在读取并核对课表…"
@@ -309,9 +264,7 @@ fun ScheduleScreen(
                     ScheduleControls(
                         sources = sources,
                         selected = selected,
-                        signedIn = signedIn,
-                        loginExpired = loginExpired || onlineLoginExpired,
-                        onlineNotice = onlineNotice,
+                        loginExpired = loginExpired,
                         busy = busy,
                         editsReady = editsReady,
                         hasEdits = edits.isNotEmpty(),
@@ -340,7 +293,6 @@ fun ScheduleScreen(
                             }
                         },
                         onImport = { open.launch(arrayOf("*/*")) },
-                        onImportOnline = ::importOnline,
                         onExportOrReload = {
                             if (selected == null) {
                                 error = null
@@ -351,10 +303,7 @@ fun ScheduleScreen(
                                 save.launch(selected.review.exportName(selectedWeek))
                             }
                         },
-                        onLogin = {
-                            onlineLoginExpired = false
-                            onLogin()
-                        },
+                        onLogin = onLogin,
                     )
                 },
             )

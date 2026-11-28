@@ -28,7 +28,6 @@ private val controlDateFormat = DateTimeFormatter.ofPattern("M/d")
 internal fun ScheduleControls(
     sources: List<ScheduleSource>,
     selected: ScheduleSource?,
-    signedIn: Boolean,
     loginExpired: Boolean,
     busy: Boolean,
     editsReady: Boolean,
@@ -37,12 +36,10 @@ internal fun ScheduleControls(
     error: String?,
     exported: String?,
     operation: String?,
-    onlineNotice: String?,
     onSelectSource: (ScheduleSource) -> Unit,
     onAdjust: () -> Unit,
     onUndo: () -> Unit,
     onImport: () -> Unit,
-    onImportOnline: () -> Unit,
     onExportOrReload: () -> Unit,
     onLogin: () -> Unit,
 ) {
@@ -69,18 +66,9 @@ internal fun ScheduleControls(
         HorizontalDivider()
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("课表数据", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            Text(when {
-                loginExpired -> "学习通登录已失效\n本地课表仍可使用"
-                signedIn -> "学习通已登录\n课表尚未在线读取"
-                else -> "学习通未登录\n可手动导入本地课表"
-            }, style = typography.bodySmall, color = if (loginExpired) MaterialTheme.colorScheme.error else secondary)
             if (loginExpired) TextButton(onClick = onLogin, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text("重新登录学习通（作业同步）")
             }
-            if (signedIn && !loginExpired) {
-                DataAction("从学习通导入一次", busy, false, onImportOnline, Modifier.fillMaxWidth())
-            }
-            onlineNotice?.let { StatusText(it, false) }
             error?.let { StatusText(it, true) }
             exported?.let { StatusText("已导出\n$it", false) }
             operation?.let {

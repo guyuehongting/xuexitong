@@ -97,16 +97,6 @@ class ScheduleRepository(private val context: Context) {
         listOf(ScheduleSource("内置课表", builtIn)) + local
     }
 
-    internal suspend fun saveOnlineSnapshot(account: String, review: ScheduleReview): ScheduleSource = withContext(Dispatchers.IO) {
-        val id = MessageDigest.getInstance("SHA-256")
-            .digest(("online:$account:${review.term}").toByteArray())
-            .joinToString("") { "%02x".format(it) }
-        val source = ScheduleSource("学习通在线课表", review, imported = true, id = id)
-        if (!imports.isDirectory && !imports.mkdirs()) throw IOException("无法保存在线课表。")
-        writeAtomically(AtomicFile(File(imports, "$id.json")), json.encodeToString(ScheduleSource.serializer(), source))
-        source
-    }
-
     internal suspend fun importDocument(uri: Uri, reference: ScheduleReview?): ScheduleSource = withContext(Dispatchers.IO) {
         val bytes = context.contentResolver.openInputStream(uri)?.use(::readScheduleBytes)
             ?: throw IOException("无法打开所选文件。")
