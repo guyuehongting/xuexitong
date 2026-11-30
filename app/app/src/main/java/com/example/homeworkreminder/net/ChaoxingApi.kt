@@ -31,6 +31,11 @@ internal class LoginRequired : IOException()
 internal open class UnrecognizedPage : IOException()
 internal class UnrecognizedRedirect : UnrecognizedPage()
 
+/** 一次页面响应的事实元信息，只用于同步诊断展示。 */
+internal data class WorkListResponse(val status: Int, val media: Media) {
+    enum class Media(val label: String) { HTML("HTML"), JSON("JSON"), OTHER("其他"), UNSPECIFIED("未声明") }
+}
+
 internal fun accountId(cookie: String?): String? = cookie?.split(';')?.firstNotNullOfOrNull {
     it.trim().takeIf { part -> part.startsWith("_uid=") }?.substringAfter('=')?.takeIf(String::isNotBlank)
 }
@@ -40,6 +45,7 @@ internal fun currentAccount(): String? = accountId(CookieManager.getInstance().g
 internal class ChaoxingApi(
     private val load: suspend (HttpUrl) -> String,
     private val nowMillis: () -> Long = System::currentTimeMillis,
+    private val onAnswerLink: (String) -> Unit = {},
 ) {
     internal var listStructure: SyncDiagnostic.ListStructure? = null
         private set
@@ -48,7 +54,11 @@ internal class ChaoxingApi(
             userAgent: String,
             onRedirect: () -> Unit = {},
             onResponse: (WorkListResponse) -> Unit = {},
-        ) = ChaoxingApi(load = { loadChaoxingPage(it, userAgent, onRedirect, onResponse) })
+            onAnswerLink: (String) -> Unit = {},
+        ) = ChaoxingApi(
+            load = { loadChaoxingPage(it, userAgent, onRedirect, onResponse) },
+            onAnswerLink = onAnswerLink,
+        )
     }
 
     data class Snapshot(val courses: Int, val tasks: List<HomeworkTask>, val syncedAtMillis: Long = 0)
@@ -125,12 +135,16 @@ internal class ChaoxingApi(
             listStructure = null
             onProgress(Progress(SyncDiagnostic.Stage.WORK_DETAIL, index + 1, tasks.size))
             readPart(SyncDiagnostic.Stage.WORK_DETAIL, index, tasks.size) {
+                val html = load(task.url.toHttpUrl())
                 val detail = HtmlParsers.parseWorkDetail(
-                    load(task.url.toHttpUrl()), task.publishText, nowMillis(), task.remainingMillis,
+                    html, task.publishText, nowMillis(), task.remainingMillis,
                 )
+                val answer = WorkAnswerLink.extract(html, task.url)
+                onAnswerLink("ANSWER_LINK_${answer.outcome.name}")
                 task.copy(
                     deadline = detail.deadline,
                     deadlineText = if (detail.deadline > 0) detail.deadlineText else detail.deadlineText.ifBlank { task.deadlineText },
+                    answerUrl = answer.url.orEmpty(),
                 )
             }
         }

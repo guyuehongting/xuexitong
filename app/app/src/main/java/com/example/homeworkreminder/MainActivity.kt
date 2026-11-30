@@ -1,7 +1,6 @@
 package com.example.homeworkreminder
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.os.Bundle
 import android.webkit.WebSettings
@@ -29,20 +28,23 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
-import com.example.homeworkreminder.data.Course
 import com.example.homeworkreminder.data.HomeworkCache
 import com.example.homeworkreminder.data.Prefs
 import com.example.homeworkreminder.net.WorkListResponse
 import com.example.homeworkreminder.net.ChaoxingApi
 import com.example.homeworkreminder.net.HomeworkSync
+import com.example.homeworkreminder.net.HomeworkDetails
+import com.example.homeworkreminder.ui.HomeworkWebActivity
+import com.example.homeworkreminder.ui.NavDiag
 import com.example.homeworkreminder.net.currentAccount
-import com.example.homeworkreminder.net.probeWorkList
 import com.example.homeworkreminder.reminder.DEBUG_JOB_ID
 import com.example.homeworkreminder.reminder.EXTRA_REMINDER_JOB
 import com.example.homeworkreminder.reminder.ReminderRuntime
 import com.example.homeworkreminder.ui.ReminderControls
 import com.example.homeworkreminder.ui.HomeworkScreen
+import com.example.homeworkreminder.ui.InAppReminderDialogue
 import com.example.homeworkreminder.ui.LoginActivity
+import com.example.homeworkreminder.ui.MineScreen
 import com.example.homeworkreminder.ui.ScheduleScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -57,6 +59,9 @@ class MainActivity : ComponentActivity() {
     private var signedIn by mutableStateOf(false)
     private var loginExpired by mutableStateOf(false)
     private var snapshot by mutableStateOf<HomeworkCache?>(null)
+    private var details by mutableStateOf<HomeworkDetails?>(null)
+    private var detailRequest by mutableStateOf<String?>(null)
+    private var detailRequestAccount: String? = null
     private var showingCache by mutableStateOf(false)
     private var syncing by mutableStateOf(false)
     private var syncProgress by mutableStateOf<String?>(null)
@@ -64,7 +69,6 @@ class MainActivity : ComponentActivity() {
     private var syncJob: Job? = null
     private var syncDiagnostic by mutableStateOf<String?>(null)
     private var cacheAccountUnconfirmed by mutableStateOf(false)
-    private var probing by mutableStateOf(false)
     private var clearingReminderAccount = false
     private var reminderRefresh: Job? = null
     private var reminderError by mutableStateOf<String?>(null)
@@ -73,11 +77,18 @@ class MainActivity : ComponentActivity() {
     private lateinit var homeworkSync: HomeworkSync
     private lateinit var reminders: ReminderRuntime
     private var reminderTarget by mutableStateOf<String?>(null)
+    private var resumed by mutableStateOf(false)
+    private var suppressInApp by mutableStateOf(false)
+    private var inAppShown = false
+    private var inAppBatch by mutableStateOf<List<HomeworkCache.Entry>>(emptyList())
     private val openLogin = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             account = currentAccount()
             signedIn = account != null
             loginExpired = false
+            details = null
+            detailRequest = null
+            detailRequestAccount = null
             snapshot = account?.let(homeworkSync::restore)
             showingCache = snapshot != null
             cacheAccountUnconfirmed = false
@@ -107,24 +118,35 @@ class MainActivity : ComponentActivity() {
                 primary = androidx.compose.ui.graphics.Color(0xFF1E6FE8),
                 primaryContainer = androidx.compose.ui.graphics.Color(0xFFDDEBFF),
                 onPrimaryContainer = androidx.compose.ui.graphics.Color(0xFF123D78),
+                tertiary = androidx.compose.ui.graphics.Color(0xFFB45309),
+                tertiaryContainer = androidx.compose.ui.graphics.Color(0xFFFDF0DC),
+                onTertiaryContainer = androidx.compose.ui.graphics.Color(0xFF4A2603),
+                secondaryContainer = androidx.compose.ui.graphics.Color(0xFFE6EEF9),
+                onSecondaryContainer = androidx.compose.ui.graphics.Color(0xFF1B3A5F),
+                errorContainer = androidx.compose.ui.graphics.Color(0xFFFBE9E7),
+                onErrorContainer = androidx.compose.ui.graphics.Color(0xFF601410),
                 surface = androidx.compose.ui.graphics.Color(0xFFF8FAFE),
                 surfaceContainer = androidx.compose.ui.graphics.Color(0xFFEEF3FA),
             )) {
+                InAppReminderHost()
                 Surface(Modifier.fillMaxSize()) {
-                    AppRoot(reminderTarget, scheduleEditing, { scheduleEditing = it }, schedule = { modifier, onImmersive ->
-                        ScheduleScreen(signedIn, loginExpired, ::login, modifier, onEditingChange = onImmersive)
+                    AppRoot(reminderTarget, scheduleEditing, { scheduleEditing = it }, mine = { modifier ->
+                        MineScreen(reminders, reminderError, modifier)
+                    }, schedule = { modifier, onImmersive ->
+                        ScheduleScreen(loginExpired, ::login, modifier, onEditingChange = onImmersive)
                     }) { modifier ->
                         HomeworkScreen(
                             snapshot, showingCache, signedIn, syncing, error, ::login, ::syncHomework, modifier,
-                            onOpenWeb = { startActivity(Intent(this@MainActivity, com.example.homeworkreminder.ui.HomeworkWebActivity::class.java)) },
+                            onOpenWeb = { startActivity(Intent(this@MainActivity, HomeworkWebActivity::class.java)) },
+                            detailIds = details?.targetsFor(snapshot)?.keys.orEmpty(),
+                            onOpenDetail = ::openHomeworkDetail,
+                            detailPendingId = detailRequest,
                             syncProgress = syncProgress,
                             onCancel = { if (!savingHomework) syncJob?.cancel() },
                             saving = savingHomework,
                             loginExpired = loginExpired,
                             diagnostic = syncDiagnostic,
                             cacheAccountUnconfirmed = cacheAccountUnconfirmed,
-                            onProbe = if (BuildConfig.DEBUG) ::selectProbeCourse else null,
-                            probing = probing,
                             reminderTarget = reminderTarget,
                             onReminderTargetShown = { reminderTarget = null },
                             reminderControls = { ReminderControls(reminders, reminderError) },
@@ -144,9 +166,90 @@ class MainActivity : ComponentActivity() {
             syncDiagnostic = null
         }
         refreshReminders()
+        resumed = true
+    }
+
+    override fun onPause() {
+        resumed = false
+        inAppBatch = emptyList()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        inAppShown = false
+        suppressInApp = false
+        super.onStop()
+    }
+
+    @Composable
+    private fun InAppReminderHost() {
+        val cache = snapshot
+        val owner = account
+        fun eligible() = resumed && signedIn && !loginExpired && !syncing && !scheduleEditing &&
+            !clearingReminderAccount && !suppressInApp && reminderTarget == null
+        val ready = eligible()
+        LaunchedEffect(cache, owner, ready) {
+            if (!ready || inAppShown || cache == null || owner == null) return@LaunchedEffect
+            fun current() = eligible() && snapshot === cache && account == owner && currentAccount() == owner
+            if (!current()) return@LaunchedEffect
+            try {
+                val batch = reminders.claimInApp(cache, HomeworkCache.ownerKey(owner), ::current)
+                if (batch.isNotEmpty() && current()) {
+                    inAppShown = true
+                    inAppBatch = batch
+                }
+            } catch (_: IOException) {
+                // Do not show a batch that could not be recorded reliably.
+            }
+        }
+        if (ready && inAppBatch.isNotEmpty()) InAppReminderDialogue(inAppBatch) { inAppBatch = emptyList() }
+    }
+
+    private fun openHomeworkDetail(id: String) {
+        val live = currentAccount()
+        val activeAccount = account
+        if (activeAccount != null && live != activeAccount) {
+            adoptAccount(live)
+            toast("登录状态已变更，请重新打开详情。")
+            return
+        }
+        val target = details?.targetsFor(snapshot)?.get(id)
+        when (DetailRecovery.action(signedIn && activeAccount != null, target != null, clearingReminderAccount)) {
+            DetailRecovery.Action.OPEN -> if (activeAccount != null && target != null) launchDetail(id, target, activeAccount)
+            DetailRecovery.Action.LOGIN -> toast("请先登录学习通，再打开作业详情。")
+            DetailRecovery.Action.BUSY -> toast("正在切换账号，请稍后再打开详情。")
+            DetailRecovery.Action.SYNC -> {
+                if (activeAccount == null) return
+                // 冷启动只有缓存列表时没有详情链接：复用已授权同步按稳定 ID 找回，链接只留在内存。
+                detailRequest = id
+                detailRequestAccount = activeAccount
+                if (syncing) {
+                    toast("正在同步，完成后会打开这份作业的详情。")
+                } else {
+                    toast("正在同步以获取详情…")
+                    syncHomework()
+                }
+            }
+        }
+    }
+
+    private fun launchDetail(id: String, target: String, activeAccount: String) {
+        val answer = details?.answerFor(snapshot, id)
+        HomeworkWebActivity.openDetail(this, target, answer) {
+            signedIn && account == activeAccount && currentAccount() == activeAccount &&
+                details?.targetsFor(snapshot)?.get(id) == target
+        }
+    }
+
+    private fun toast(message: String) {
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
     }
 
     private fun adoptAccount(live: String?) {
+        inAppBatch = emptyList()
+        details = null
+        detailRequest = null
+        detailRequestAccount = null
         account = live
         signedIn = live != null
         loginExpired = false
@@ -164,6 +267,8 @@ class MainActivity : ComponentActivity() {
         val target = intent.getStringExtra(EXTRA_REMINDER_JOB) ?: return
         intent.removeExtra(EXTRA_REMINDER_JOB)
         if ((BuildConfig.DEBUG && target == DEBUG_JOB_ID) || target.length == 64 && target.all { it in "0123456789abcdef" }) {
+            suppressInApp = true
+            inAppBatch = emptyList()
             reminderTarget = target
         }
     }
@@ -182,7 +287,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun login() {
-        if (probing || syncing || clearingReminderAccount) return
+        if (syncing || clearingReminderAccount) return
+        inAppBatch = emptyList()
         clearingReminderAccount = true
         lifecycleScope.launch {
             try {
@@ -193,6 +299,9 @@ class MainActivity : ComponentActivity() {
                 error = "未能停止旧账号的提醒，请重试登录。"
                 return@launch
             } finally { clearingReminderAccount = false }
+            details = null
+            detailRequest = null
+            detailRequestAccount = null
             snapshot = null
             showingCache = false
             cacheAccountUnconfirmed = false
@@ -204,64 +313,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun selectProbeCourse() {
-        if (!BuildConfig.DEBUG || !signedIn || syncing || probing || clearingReminderAccount) return
-        val activeAccount = account ?: return
-        val userAgent = WebSettings.getDefaultUserAgent(this)
-        probing = true
-        lifecycleScope.launch {
-            try {
-                val courses = ChaoxingApi.forAndroid(userAgent).fetchCourses()
-                if (currentAccount() != activeAccount) {
-                    showProbeNotice("登录状态已变更")
-                } else if (courses.isEmpty()) {
-                    showProbeNotice("未取得可对照的课程")
-                } else {
-                    val labels = courses.mapIndexed { index, course -> "${index + 1}. ${course.name}" }.toTypedArray()
-                    AlertDialog.Builder(this@MainActivity)
-                        .setTitle("选择对照课程")
-                        .setItems(labels) { _, index -> runCourseProbe(courses[index], activeAccount, userAgent) }
-                        .setNeutralButton("复现第 1 门") { _, _ -> runCourseProbe(courses.first(), activeAccount, userAgent) }
-                        .setNegativeButton("取消", null)
-                        .show()
-                }
-            } catch (_: IOException) {
-                showProbeNotice("未能读取课程")
-            } finally {
-                probing = false
-            }
-        }
-    }
-
-    private fun runCourseProbe(course: Course, activeAccount: String, userAgent: String) {
-        if (probing || syncing || !signedIn) return
-        if (account != activeAccount || currentAccount() != activeAccount) {
-            showProbeNotice("登录状态已变更")
-            return
-        }
-        probing = true
-        lifecycleScope.launch {
-            try {
-                val result = probeWorkList(course) { redirect, response -> ChaoxingApi.forAndroid(userAgent, redirect, response) }
-                val message = if (currentAccount() == activeAccount) result.displayText() else "登录状态已变更"
-                showProbeNotice(message)
-            } finally {
-                probing = false
-            }
-        }
-    }
-
-    private fun showProbeNotice(message: String) {
-        if (isFinishing || isDestroyed) return
-        AlertDialog.Builder(this)
-            .setTitle("旧路线单课对照")
-            .setMessage(message)
-            .setPositiveButton("关闭", null)
-            .show()
-    }
-
     private fun syncHomework() {
-        if (!signedIn || syncing || probing || clearingReminderAccount) return
+        if (!signedIn || syncing || clearingReminderAccount) return
         val activeAccount = account ?: return
         syncing = true
         syncProgress = "正在读取课程列表"
@@ -272,7 +325,7 @@ class MainActivity : ComponentActivity() {
                 var redirected = false
                 var response: WorkListResponse? = null
                 val api = ChaoxingApi.forAndroid(WebSettings.getDefaultUserAgent(this@MainActivity),
-                    { redirected = true }, { response = it })
+                    { redirected = true }, { response = it }, onAnswerLink = NavDiag::event)
                 val result = homeworkSync.refresh(activeAccount, {
                     account == activeAccount && currentAccount() == activeAccount
                 }) { api.fetch { progress ->
@@ -292,13 +345,24 @@ class MainActivity : ComponentActivity() {
                 when (result) {
                     is HomeworkSync.Result.Success -> {
                         snapshot = result.cache
+                        details = result.details
                         showingCache = false
                         cacheAccountUnconfirmed = false
                         refreshReminders()
+                        val request = detailRequest
+                        val requestAccount = detailRequestAccount
+                        if (request != null) {
+                            detailRequest = null
+                            detailRequestAccount = null
+                            val target = DetailRecovery.resolve(request, requestAccount, account, result.details.targetsFor(result.cache))
+                            if (target != null) launchDetail(request, target, activeAccount)
+                            else toast("同步完成，但没有找到这份作业的详情入口；它可能已提交或已移除，可在学习通网页中查看。")
+                        }
                     }
                     is HomeworkSync.Result.Partial -> error = result.diagnostic.userMessage()
                     is HomeworkSync.Result.Failure -> error = when (result) {
                         HomeworkSync.Result.Failure.LOGIN_EXPIRED -> {
+                            details = null
                             signedIn = false
                             loginExpired = true
                             cacheAccountUnconfirmed = snapshot != null
@@ -315,11 +379,23 @@ class MainActivity : ComponentActivity() {
                         HomeworkSync.Result.Failure.STORAGE -> "本次结果未能保存，请重试。"
                     }
                 }
+                if (result !is HomeworkSync.Result.Success && detailRequest != null && detailRequestAccount == activeAccount) {
+                    detailRequest = null
+                    detailRequestAccount = null
+                    toast(if (result == HomeworkSync.Result.Failure.LOGIN_EXPIRED)
+                        "登录已失效，请重新登录后再打开详情。"
+                    else "未能获取详情，请重试或在学习通网页中查看。")
+                }
             } catch (cancelled: CancellationException) {
                 val live = currentAccount()
                 if (live != activeAccount) adoptAccount(live)
                 showingCache = snapshot != null
                 error = "已取消同步。"
+                if (detailRequest != null) {
+                    detailRequest = null
+                    detailRequestAccount = null
+                    toast("已取消同步，未打开详情。")
+                }
                 throw cancelled
             } finally {
                 syncProgress = null
@@ -335,6 +411,7 @@ private fun AppRoot(
     reminderTarget: String?,
     immersive: Boolean,
     onImmersiveChange: (Boolean) -> Unit,
+    mine: @Composable (Modifier) -> Unit,
     schedule: @Composable (Modifier, (Boolean) -> Unit) -> Unit,
     homework: @Composable (Modifier) -> Unit,
 ) {
@@ -353,13 +430,17 @@ private fun AppRoot(
             if (!immersive) TabRow(selectedTabIndex = tab) {
                 Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("作业") })
                 Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("课表") })
+                Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("我的") })
             }
         },
     ) { insets ->
         val savedTabs = rememberSaveableStateHolder()
         Box(Modifier.fillMaxSize().padding(insets)) {
-            if (tab == 0) homework(Modifier.fillMaxSize())
-            else savedTabs.SaveableStateProvider("schedule") { schedule(Modifier.fillMaxSize(), onImmersiveChange) }
+            when (tab) {
+                1 -> savedTabs.SaveableStateProvider("schedule") { schedule(Modifier.fillMaxSize(), onImmersiveChange) }
+                2 -> mine(Modifier.fillMaxSize())
+                else -> homework(Modifier.fillMaxSize())
+            }
         }
     }
 }

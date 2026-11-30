@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HomeworkPageTest {
+    @org.junit.Test fun acceptsExactMobileDetailRouteWithoutRewritingQuery() {
+        val url = "https://mooc1.chaoxing.com/mooc-ans/work/phone/task-work?sig=fixture%2f%2B&taskrefId=f1&z=2"
+        assertTrue(HomeworkPage.detailTarget(url) == url)
+        assertTrue(HomeworkPage.detailTarget(url.replace("taskrefId=f1", "workId=f1")) != null)
+        assertTrue(HomeworkPage.detailTarget(url.replace("task-work?", "task-work-extra?")) == null)
+        assertTrue(HomeworkPage.detailTarget(url.replace("mooc1.chaoxing.com", "example.org")) == null)
+        assertTrue(HomeworkPage.detailTarget(url + "&workId=f1") == null)
+        assertTrue(HomeworkPage.detailTarget(url.replace("taskrefId=f1", "taskrefId=")) == null)
+    }
     @org.junit.Test fun rendererRecoveryRequiresManualRetryAndReportsRepeatedFailures() {
         val first = com.example.homeworkreminder.ui.rendererRecoveryNotice(1)
         val repeated = com.example.homeworkreminder.ui.rendererRecoveryNotice(2)
@@ -11,57 +20,56 @@ class HomeworkPageTest {
         org.junit.Assert.assertTrue(repeated.contains("多次") && repeated.contains("不会自动重试"))
     }
 
-    @Test fun navigationAndReadPermissionsDiffer() {
-        assertTrue(HomeworkPage.allowed(HomeworkPage.entry, reading = true))
+    @Test fun navigationRequiresOfficialHttpsHost() {
+        assertTrue(HomeworkPage.allowed(HomeworkPage.entry))
         assertTrue(HomeworkPage.allowed("https://passport2.xuexitong.com/login"))
-        assertFalse(HomeworkPage.allowed("https://passport2.xuexitong.com/login", reading = true))
-        assertFalse(HomeworkPage.allowed("https://i.xuexitong.com/login", reading = true))
         assertFalse(HomeworkPage.allowed("https://i.xuexitong.com.example.org/base"))
         assertFalse(HomeworkPage.allowed("http://i.xuexitong.com/base"))
         assertFalse(HomeworkPage.allowed("https://user@i.xuexitong.com/base"))
-    }
-
-    @Test fun popupRequiresNativeGestureOrRecentTouchAndValidSource() {
-        val now = 4000L
-        fun check(active: Boolean = true, gesture: Boolean = false, busy: Boolean = false,
-                  source: String = HomeworkPage.entry, touch: Long? = null, current: Boolean = true) =
-            HomeworkPage.popupIgnore(active, current, busy, source, gesture, touch, now)
-        assertNull(check(gesture = true))
-        assertNull(check(touch = now - HomeworkPage.popupTouchWindowMs))
-        assertEquals("NO_GESTURE", check(touch = now - HomeworkPage.popupTouchWindowMs - 1))
-        assertEquals("NO_GESTURE", check(touch = now + 1))
-        assertEquals("NO_GESTURE", check())
-        assertEquals("BUSY", check(busy = true, touch = now))
-        assertEquals("SOURCE", check(source = "https://example.org/", touch = now))
-        assertEquals("STALE", check(active = false, gesture = true))
-        assertEquals("STALE", check(current = false, touch = now))
-    }
-
-    @Test fun popupForwardsOnlyOfficialHttpsMainFrameGet() {
-        val official = "https://mooc2-ans.xuexitong.com/course"
-        assertNull(HomeworkPage.popupRejection(official, true, "GET"))
-        assertEquals("MAINFRAME", HomeworkPage.popupRejection(official, false, "GET"))
-        assertEquals("METHOD", HomeworkPage.popupRejection(official, true, "POST"))
-        for ((url, reason) in mapOf(
-            "about:blank" to "SCHEME", "javascript:void(0)" to "SCHEME",
-            "https://mooc2-ans.xuexitong.com.example.org/" to "HOST",
-            "http://i.xuexitong.com/base" to "SCHEME", "https://i.xuexitong.com:444/base" to "PORT",
-            "https://user@i.xuexitong.com/base" to "USERINFO", "https://[" to "INVALID_URL",
-        )) assertEquals(reason, HomeworkPage.popupRejection(url, true, "GET"))
-    }
-
-    @Test fun officialNavigationDoesNotBroadenReading() {
         for (host in listOf("xuexitong.com", "chaoxing.com", "course.xuexitong.com", "school.chaoxing.com")) {
             assertTrue(HomeworkPage.allowed("https://$host:443/course"))
-            assertFalse(HomeworkPage.allowed("https://$host:443/course", reading = true))
         }
         assertFalse(HomeworkPage.allowed("https://notchaoxing.com/course"))
-        val course = "https://mooc1-ans.xuexitong.com"
-        assertTrue(HomeworkPage.allowed("$course/course", reading = true))
-        for (path in listOf("login", "passport/start", "signin", "%6cogin")) {
-            assertTrue(HomeworkPage.allowed("$course/$path"))
-            assertFalse(HomeworkPage.allowed("$course/$path", reading = true))
+    }
+
+    @Test fun continueAnsweringTargetsNavigateInPlaceWithinOfficialHosts() {
+        val officialTargets = listOf(
+            "https://mooc1.chaoxing.com/mooc-ans/work/doHomeWorkNew?courseId=20&classId=10&workId=fixture",
+            "https://mooc1.chaoxing.com/work/doHomeWorkNew?courseId=20&classId=10&workId=fixture",
+            "https://mooc1.chaoxing.com/mooc-ans/work/selectWorkQuestion?courseId=20&classId=10&workId=fixture",
+            "https://mooc2-ans.xuexitong.com/mooc-ans/work/doHomeWorkNew?workId=fixture",
+            "https://i.chaoxing.com/base",
+        )
+        officialTargets.forEach { assertTrue(it, HomeworkPage.allowed(it)) }
+        // 非导航 scheme 不会到达 WebViewClient，也不能当成可放行目标。
+        listOf("about:blank", "javascript:void(0)", "data:text/html,fixture").forEach {
+            assertFalse(it, HomeworkPage.allowed(it))
         }
+        // 站外、明文、非 443 端口仍然拦住（提示而不是静默失败）。
+        listOf(
+            "https://example.org/mooc-ans/work/doHomeWorkNew",
+            "http://mooc1.chaoxing.com/mooc-ans/work/doHomeWorkNew",
+            "https://mooc1.chaoxing.com:8443/mooc-ans/work/doHomeWorkNew",
+            "https://user@mooc1.chaoxing.com/mooc-ans/work/doHomeWorkNew",
+        ).forEach { assertFalse(it, HomeworkPage.allowed(it)) }
+    }
+
+    /**
+     * 答题页只接受站点自己给出的官方答题地址；不做路径改写、不补参数。
+     */
+    @Test fun answerPageAcceptsOnlyOfficialAnswerPaths() {
+        assertTrue(HomeworkPage.isAnswerPage("https://mooc1.chaoxing.com/mooc-ans/work/phone/doHomeWork?courseId=20&classId=10&workId=f1&enc=e1"))
+        assertTrue(HomeworkPage.isAnswerPage("https://mooc1-api.chaoxing.com/mooc-ans/work/doHomeWorkNew?workId=f2"))
+        // 详情页、入口页、外部主机、明文、非 443 都不是答题页。
+        listOf(
+            "https://mooc1.chaoxing.com/work/phone/task-work?taskrefId=f1",
+            "https://mooc1.chaoxing.com/mooc-ans/android/mtaskmsgspecial?taskrefId=f1",
+            HomeworkPage.entry,
+            "https://example.org/mooc-ans/work/phone/doHomeWork?workId=f1",
+            "http://mooc1.chaoxing.com/mooc-ans/work/phone/doHomeWork?workId=f1",
+            "https://mooc1.chaoxing.com:8443/mooc-ans/work/phone/doHomeWork?workId=f1",
+        ).forEach { assertFalse(it, HomeworkPage.isAnswerPage(it)) }
+        assertFalse(HomeworkPage.isAnswerPage(null))
     }
 
     @Test fun workLinkRequiresAbsoluteOfficialHttps() {
@@ -70,31 +78,4 @@ class HomeworkPageTest {
             assertFalse(HomeworkPage.allowed(href))
         }
     }
-
-    @Test fun navigationInvalidatesEarlierReads() {
-        val version = PageReadVersion()
-        val first = version.next()
-        assertTrue(version.current(first))
-        val second = version.next()
-        assertFalse(version.current(first))
-        assertTrue(version.current(second))
-    }
-
-    @Test fun keepsSameNamedVisibleTodosWithoutCountingOtherStatuses() {
-        val result = page("""{"title":"实验","status":"todo"},{"title":"实验","status":"todo"},{"title":"已交","status":"done"},{"title":"过期","status":"late"},{"title":"未知","status":"unknown"}""", partial = true)
-        assertEquals(listOf("实验", "实验"), result.titles)
-        assertTrue(result.summary.contains("已识别 2 项"))
-        assertTrue(result.summary.contains("无法确认"))
-    }
-
-    @Test fun recognizedCompletedAndEmptyDifferFromUnrecognizedAndTruncated() {
-        assertTrue(page("""{"title":"实验","status":"done"}""").summary.contains("已识别 0 项"))
-        assertTrue(page("", empty = 1).summary.contains("本页没有作业"))
-        assertTrue(page("", lists = 0).summary.contains("未能确认"))
-        assertFalse(page("", limit = true).summary.contains("0 项"))
-        assertTrue(page("", empty = 1, pages = true).summary.contains("未读取其他页"))
-    }
-
-    private fun page(rows: String, lists: Int = 1, empty: Int = 0, partial: Boolean = false, limit: Boolean = false, pages: Boolean = false) =
-        VisibleHomework.decode("""{"rows":[$rows],"lists":$lists,"empty":$empty,"partial":$partial,"limit":$limit,"pages":$pages,"pending":false}""")
 }

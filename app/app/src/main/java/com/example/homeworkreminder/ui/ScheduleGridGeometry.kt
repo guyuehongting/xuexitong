@@ -3,6 +3,7 @@ package com.example.homeworkreminder.ui
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.homeworkreminder.schedule.SchoolPeriods
+import kotlin.math.roundToInt
 
 /**
  * 网格行几何：节高、分组间距、课程块顶底都从同一处推导，
@@ -53,6 +54,13 @@ internal fun timeLines(period: Int): Pair<String, String> =
 /** 表头日期是否带月份：仅常用字号，或周一、每月 1 日显示。 */
 internal fun showsMonth(dayOfMonth: Int, column: Int, fontScale: Float): Boolean =
     fontScale < 1.3f || column == 0 || dayOfMonth == 1
+
+/**
+ * 格内字号一键调整：每档 10%，限制在 80%–150%。
+ * 只改倍率，具体每格再按卡片高度自适应，放不下时卡片内可滚动。
+ */
+internal fun nextGridTextScale(current: Float, delta: Float): Float =
+    (((current + delta) * 10f).roundToInt()).coerceIn(8, 15) / 10f
 
 /**
  * 节高：按视口高度均分，尽量让 11 节同屏；不小于实测文字所需高度，最多 64dp。

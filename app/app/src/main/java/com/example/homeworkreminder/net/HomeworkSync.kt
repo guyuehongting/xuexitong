@@ -1,6 +1,7 @@
 package com.example.homeworkreminder.net
 
 import com.example.homeworkreminder.data.HomeworkCache
+import com.example.homeworkreminder.ui.HomeworkPage
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import java.io.IOException
@@ -11,7 +12,7 @@ internal class HomeworkSync(
     private val save: suspend (HomeworkCache, () -> Boolean) -> Boolean,
 ) {
     sealed interface Result {
-        data class Success(val cache: HomeworkCache) : Result
+        class Success(val cache: HomeworkCache, val details: HomeworkDetails) : Result
         data class Partial(val diagnostic: SyncDiagnostic) : Result
         enum class Failure : Result { LOGIN_EXPIRED, SESSION_CHANGED, ACCESS_RESTRICTED, UNRECOGNIZED, NETWORK, STORAGE }
     }
@@ -55,6 +56,36 @@ internal class HomeworkSync(
         val saved = save(updated) { context.isActive && stillCurrent() }
         context.ensureActive()
         if (!stillCurrent()) return Result.Failure.SESSION_CHANGED
-        return if (saved) Result.Success(updated) else Result.Failure.STORAGE
+        return if (saved) Result.Success(updated, HomeworkDetails.from(account, updated, snapshot)) else Result.Failure.STORAGE
+    }
+}
+
+internal class HomeworkDetails private constructor(
+    private val cache: HomeworkCache,
+    private val targets: Map<String, String>,
+    private val answers: Map<String, String>,
+) {
+    fun targetsFor(displayed: HomeworkCache?): Map<String, String> =
+        if (displayed === cache) targets else emptyMap()
+
+    /** 当前作业在内存中的答题页地址（站点自己给出）；随同一快照失效。 */
+    fun answerFor(displayed: HomeworkCache?, id: String): String? =
+        if (displayed === cache) answers[id] else null
+
+    companion object {
+        fun from(account: String, cache: HomeworkCache, snapshot: ChaoxingApi.Snapshot): HomeworkDetails {
+            if (!cache.matches(account)) return HomeworkDetails(cache, emptyMap(), emptyMap())
+            val ids = cache.tasks.mapNotNull { it.reminderId }.toSet()
+            val live = snapshot.tasks.mapNotNull { task ->
+                val id = HomeworkCache.reminderKey(account, task.key)
+                val target = HomeworkPage.detailTarget(task.url)
+                if (id in ids && target != null) Triple(id, target, task.answerUrl) else null
+            }
+            val targets = live.associate { (id, target, _) -> id to target }
+            val answers = live.mapNotNull { (id, _, answer) ->
+                answer.takeIf(HomeworkPage::isAnswerPage)?.let { id to it }
+            }.toMap()
+            return HomeworkDetails(cache, targets, answers)
+        }
     }
 }

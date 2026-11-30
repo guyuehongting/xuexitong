@@ -21,6 +21,7 @@ import com.example.homeworkreminder.schedule.ScheduleReview
 import com.example.homeworkreminder.schedule.ScheduleSource
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+import kotlin.math.roundToInt
 
 private val controlDateFormat = DateTimeFormatter.ofPattern("M/d")
 
@@ -28,7 +29,6 @@ private val controlDateFormat = DateTimeFormatter.ofPattern("M/d")
 internal fun ScheduleControls(
     sources: List<ScheduleSource>,
     selected: ScheduleSource?,
-    signedIn: Boolean,
     loginExpired: Boolean,
     busy: Boolean,
     editsReady: Boolean,
@@ -37,13 +37,14 @@ internal fun ScheduleControls(
     error: String?,
     exported: String?,
     operation: String?,
-    onlineNotice: String?,
     onSelectSource: (ScheduleSource) -> Unit,
     onAdjust: () -> Unit,
     onUndo: () -> Unit,
     onImport: () -> Unit,
-    onImportOnline: () -> Unit,
     onExportOrReload: () -> Unit,
+    onOpenCduPortal: () -> Unit,
+    onTutorial: () -> Unit,
+    onCalibrate: () -> Unit,
     onLogin: () -> Unit,
 ) {
     val review = selected?.review
@@ -69,18 +70,9 @@ internal fun ScheduleControls(
         HorizontalDivider()
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("课表数据", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            Text(when {
-                loginExpired -> "学习通登录已失效\n本地课表仍可使用"
-                signedIn -> "学习通已登录\n课表尚未在线读取"
-                else -> "学习通未登录\n可手动导入本地课表"
-            }, style = typography.bodySmall, color = if (loginExpired) MaterialTheme.colorScheme.error else secondary)
             if (loginExpired) TextButton(onClick = onLogin, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text("重新登录学习通（作业同步）")
             }
-            if (signedIn && !loginExpired) {
-                DataAction("从学习通导入一次", busy, false, onImportOnline, Modifier.fillMaxWidth())
-            }
-            onlineNotice?.let { StatusText(it, false) }
             error?.let { StatusText(it, true) }
             exported?.let { StatusText("已导出\n$it", false) }
             operation?.let {
@@ -89,6 +81,26 @@ internal fun ScheduleControls(
             }
             DataActions(busy, if (review != null) "导出 Excel" else if (error == null) "读取课表" else "重试读取",
                 onImport, onExportOrReload)
+            // 获取文件与教程并排：都在系统浏览器里完成，App 不接触账号和页面。
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onOpenCduPortal, enabled = !busy, modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                    Text("获取课表文件", fontSize = 14.sp)
+                }
+                TextButton(onClick = onTutorial, enabled = !busy, modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                    Text("获取教程", fontSize = 14.sp)
+                }
+            }
+            if (review != null && review.termStart == null) {
+                StatusText("这份课表还没有开学日期，周次旁的日期无法显示。", false)
+            }
+            if (review != null && selected?.imported == true) {
+                TextButton(onClick = onCalibrate, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)) {
+                    Text(if (review.termStart == null) "校准本学期日期" else "重新校准本学期日期", fontSize = 14.sp)
+                }
+            }
         }
         if (review != null) Surface(
             modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -161,18 +173,18 @@ private fun DataActions(busy: Boolean, secondaryLabel: String, onImport: () -> U
     val density = LocalDensity.current
     val measure = rememberTextMeasurer()
     val style = MaterialTheme.typography.labelLarge
-    val textWidth = maxOf(measure.measure("手动导入", style, maxLines = 1).size.width,
+    val textWidth = maxOf(measure.measure("选课表文件", style, maxLines = 1).size.width,
         measure.measure(secondaryLabel, style, maxLines = 1).size.width)
     val halfWidth = with(density) { textWidth.toDp() } + 24.dp
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         if (density.fontScale < 1.25f && maxWidth >= halfWidth * 2 + 12.dp) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                DataAction("手动导入", busy, true, onImport, Modifier.weight(1f))
+                DataAction("选课表文件", busy, true, onImport, Modifier.weight(1f))
                 DataAction(secondaryLabel, busy, false, onExportOrReload, Modifier.weight(1f))
             }
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                DataAction("手动导入", busy, true, onImport, Modifier.fillMaxWidth())
+                DataAction("选课表文件", busy, true, onImport, Modifier.fillMaxWidth())
                 DataAction(secondaryLabel, busy, false, onExportOrReload, Modifier.fillMaxWidth())
             }
         }
@@ -226,6 +238,30 @@ private fun ReviewSummary(review: ScheduleReview) {
                 }
             }
             if (visible < issues.size) TextButton(onClick = { visible += 12 }, contentPadding = PaddingValues(horizontal = 0.dp)) { Text("查看更多（共 ${issues.size} 条）") }
+        }
+    }
+}
+
+/**
+ * 课表底部的格内字号一键调整：按 10% 一档增减，持久化到本机；
+ * 具体每格仍会按卡片高度自适应，不强制放大到溢出。
+ */
+@Composable
+internal fun GridTextToolbar(scale: Float, enabled: Boolean, onChange: (Float) -> Unit) {
+    val canShrink = nextGridTextScale(scale, -0.1f) < scale
+    val canGrow = nextGridTextScale(scale, 0.1f) > scale
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("格内字号", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { onChange(-0.1f) }, enabled = enabled && canShrink,
+                modifier = Modifier.heightIn(min = 48.dp)) { Text("A−") }
+            Text("${(scale * 100).roundToInt()}%", modifier = Modifier.widthIn(min = 48.dp),
+                textAlign = TextAlign.Center, style = MaterialTheme.typography.labelLarge)
+            TextButton(onClick = { onChange(0.1f) }, enabled = enabled && canGrow,
+                modifier = Modifier.heightIn(min = 48.dp)) { Text("A+") }
         }
     }
 }

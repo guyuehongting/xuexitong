@@ -17,6 +17,8 @@ data class HomeworkTask(
     val deadlineText: String = "",
     /** 列表页“剩余N小时M分钟”换算的毫秒数；只用于校验详情页年份，不当作截止时间 */
     val remainingMillis: Long = 0,
+    /** 详情页自己给出的答题页地址；只留在内存，不写入缓存。 */
+    val answerUrl: String = "",
 ) {
     val isTodo: Boolean get() = status == TaskStatus.TODO.name
 }

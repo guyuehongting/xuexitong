@@ -7,6 +7,16 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -18,8 +28,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import com.example.homeworkreminder.BuildConfig
+import com.example.homeworkreminder.reminder.InAppReminderSettings
 import com.example.homeworkreminder.reminder.ReminderRuntime
 import com.example.homeworkreminder.reminder.ReminderState
 import kotlinx.coroutines.flow.catch
@@ -27,7 +41,11 @@ import kotlinx.coroutines.launch
 import java.io.IOException
 
 @Composable
-internal fun ReminderControls(runtime: ReminderRuntime, reconcileError: String?) {
+internal fun ReminderControls(
+    runtime: ReminderRuntime,
+    reconcileError: String?,
+    entry: (@Composable (open: () -> Unit) -> Unit)? = null,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var show by rememberSaveable { mutableStateOf(false) }
@@ -41,6 +59,13 @@ internal fun ReminderControls(runtime: ReminderRuntime, reconcileError: String?)
         }
     }
     val state: ReminderState? by states.collectAsState(initial = null)
+    val inAppStates = remember(runtime) {
+        runtime.inAppSettings.catch { failure ->
+            if (failure !is IOException && failure !is IllegalArgumentException) throw failure
+            readFailed = true
+        }
+    }
+    val inApp: InAppReminderSettings? by inAppStates.collectAsState(initial = null)
     var allowed by remember { mutableStateOf(runtime.notificationsAllowed()) }
     fun refreshPermissions() { allowed = runtime.notificationsAllowed() }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refreshPermissions() }
@@ -62,10 +87,22 @@ internal fun ReminderControls(runtime: ReminderRuntime, reconcileError: String?)
         }
     }
     LaunchedEffect(show) { if (show) refreshPermissions() }
-    TextButton(onClick = { show = true }) { Text("截止提醒") }
+    if (entry != null) entry { show = true }
+    else Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+        IconButton(onClick = { show = true }) {
+            Icon(Icons.Outlined.Notifications, contentDescription = "截止提醒")
+        }
+        if (state?.settings?.enabled == true) {
+            Box(
+                Modifier.align(Alignment.TopEnd).offset(x = (-12).dp, y = 12.dp).size(6.dp)
+                    .background(MaterialTheme.colorScheme.primary, CircleShape),
+            )
+        }
+    }
     if (show) {
         val current = state
-        if (current == null) {
+        val app = inApp
+        if (current == null || app == null) {
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { show = false },
                 title = { Text("截止提醒") },
@@ -77,6 +114,17 @@ internal fun ReminderControls(runtime: ReminderRuntime, reconcileError: String?)
         val packageUri = Uri.fromParts("package", context.packageName, null)
         ReminderSettingsDialog(
             settings = current.settings,
+            inApp = app,
+            onInAppEnable = { enabled -> change { runtime.setInAppSettings { value, _ -> value.copy(enabled = enabled) } } },
+            onFollow = { follow -> change { runtime.setInAppSettings { value, notification -> value.follow(follow, notification) } } },
+            onSeparateOffset = { offset, add -> change {
+                runtime.setInAppSettings { value, notification ->
+                    if (value.followsNotifications) value else {
+                        val offsets = value.offsets(notification)
+                        value.copy(separateOffsets = if (add) (offsets + offset).distinct() else offsets - offset)
+                    }
+                }
+            } },
             notificationsAllowed = allowed,
             onClose = { show = false },
             onEnable = { enabled ->

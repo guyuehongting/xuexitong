@@ -241,4 +241,17 @@ class ScheduleGridGeometryTest {
         assertEquals(8f, fit.roomSizeSp)
         assertFalse(fit.fits)
     }
+
+    @Test fun gridTextScaleStepsByTenPercentAndClamps() {
+        assertEquals(1.1f, nextGridTextScale(1f, 0.1f))
+        assertEquals(1f, nextGridTextScale(1.1f, -0.1f))
+        // 下限 80%、上限 150%，到边界后不再变化
+        assertEquals(0.8f, nextGridTextScale(0.8f, -0.1f))
+        assertEquals(0.8f, nextGridTextScale(0.85f, -0.1f))
+        assertEquals(1.5f, nextGridTextScale(1.5f, 0.1f))
+        assertEquals(1.5f, nextGridTextScale(1.46f, 0.1f))
+        // 浮点误差不会产生 1.2000001 之类显示值
+        assertEquals(1.2f, nextGridTextScale(1.1f, 0.1f))
+        assertEquals(1.3f, nextGridTextScale(1.2f, 0.1f))
+    }
 }

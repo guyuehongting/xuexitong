@@ -35,6 +35,7 @@ import com.example.homeworkreminder.schedule.WEEKDAYS
 import com.example.homeworkreminder.schedule.WeeklyCellEdit
 import com.example.homeworkreminder.schedule.WeeklyEdits
 import java.time.LocalDateTime
+import kotlin.math.roundToInt
 
 private val courseTints = listOf(Color(0xFFE1EBFA), Color(0xFFDFEFE8), Color(0xFFF1E7F5), Color(0xFFF6ECD9))
 
@@ -55,6 +56,7 @@ internal fun ScheduleGrid(
     modifier: Modifier,
     onCellEdit: ((Int, Int) -> Unit)? = null,
     cellEdits: List<WeeklyCellEdit> = emptyList(),
+    textScale: Float = 1f,
     controls: @Composable () -> Unit,
 ) {
     if (review == null) {
@@ -212,6 +214,7 @@ internal fun ScheduleGrid(
                                     expandedTitle = run.to - run.from >= 2,
                                     titleSizeSp = run.keys.first().titleSizeSp,
                                     roomSizeSp = run.keys.first().roomSizeSp,
+                                    textScale = textScale,
                                     modifier = Modifier.offset(y = GridRows.top(run.from, slot, count)),
                                     onClick = if (editing) {
                                         { onCellEdit?.invoke(day, run.from) }
@@ -298,16 +301,19 @@ private fun PeriodTimeLabel(period: Int, isCurrent: Boolean, slot: Dp, style: Te
 private fun CourseTile(
     title: String, room: String, conflict: Boolean, compact: Boolean,
     width: Dp, height: Dp, expandedTitle: Boolean, titleSizeSp: Int?, roomSizeSp: Int?,
-    modifier: Modifier, onClick: (() -> Unit)?,
+    textScale: Float, modifier: Modifier, onClick: (() -> Unit)?,
 ) {
     val colors = MaterialTheme.colorScheme
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
-    val base = if (compact) 9f else 10f
-    // 自动字号只向下让位，不超过常规基线，避免相邻卡片忽大忽小
-    val autoSizes = listOf(base, base - 1f, MIN_TEXT_SP.toFloat()).distinct().sortedDescending()
-    val titleSizes = titleSizeSp?.toFloat()?.let { listOf(it) } ?: autoSizes
-    val roomSizes = roomSizeSp?.toFloat()?.let { listOf(it) } ?: autoSizes
+    val base = if (compact) 10f else 11f
+    // 自动字号只向下让位，不超过常规基线，避免相邻卡片忽大忽小；
+    // 再乘上底部一键调整的倍率，并限制在可读范围内。
+    fun scaled(sizeSp: Float) = ((sizeSp * textScale).coerceIn(MIN_TEXT_SP.toFloat(), 24f) * 2f)
+        .roundToInt() / 2f
+    val autoSizes = listOf(base, base - 1f, base - 2f).map(::scaled).distinct().sortedDescending()
+    val titleSizes = titleSizeSp?.let { listOf(scaled(it.toFloat())) } ?: autoSizes
+    val roomSizes = roomSizeSp?.let { listOf(scaled(it.toFloat())) } ?: autoSizes
     val textWidthPx = with(density) { (width - 6.dp).toPx().coerceAtLeast(1f) }.toInt()
     val innerHeightPx = with(density) { (height - 8.dp).toPx().coerceAtLeast(1f) }
     val gapPx = with(density) { if (room.isBlank()) 0f else 2.dp.toPx() }
@@ -325,7 +331,7 @@ private fun CourseTile(
         constraints = Constraints(maxWidth = textWidthPx),
     )
 
-    val (fit, titleLines) = remember(title, room, textWidthPx, innerHeightPx, titleSizeSp, roomSizeSp, compact, expandedTitle, density, measurer) {
+    val (fit, titleLines) = remember(title, room, textWidthPx, innerHeightPx, titleSizeSp, roomSizeSp, textScale, compact, expandedTitle, density, measurer) {
         fun fitWithTitleLines(lines: Int) = fitCellText(
             available = innerHeightPx,
             gap = gapPx,
