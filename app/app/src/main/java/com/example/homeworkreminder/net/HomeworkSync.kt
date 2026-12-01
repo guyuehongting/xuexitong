@@ -63,29 +63,20 @@ internal class HomeworkSync(
 internal class HomeworkDetails private constructor(
     private val cache: HomeworkCache,
     private val targets: Map<String, String>,
-    private val answers: Map<String, String>,
 ) {
     fun targetsFor(displayed: HomeworkCache?): Map<String, String> =
         if (displayed === cache) targets else emptyMap()
 
-    /** 当前作业在内存中的答题页地址（站点自己给出）；随同一快照失效。 */
-    fun answerFor(displayed: HomeworkCache?, id: String): String? =
-        if (displayed === cache) answers[id] else null
-
     companion object {
         fun from(account: String, cache: HomeworkCache, snapshot: ChaoxingApi.Snapshot): HomeworkDetails {
-            if (!cache.matches(account)) return HomeworkDetails(cache, emptyMap(), emptyMap())
+            if (!cache.matches(account)) return HomeworkDetails(cache, emptyMap())
             val ids = cache.tasks.mapNotNull { it.reminderId }.toSet()
             val live = snapshot.tasks.mapNotNull { task ->
                 val id = HomeworkCache.reminderKey(account, task.key)
-                val target = HomeworkPage.detailTarget(task.url)
-                if (id in ids && target != null) Triple(id, target, task.answerUrl) else null
+                val target = HomeworkPage.mobileDetail(task.mobileDetailUrl)
+                if (id in ids && target != null) id to target else null
             }
-            val targets = live.associate { (id, target, _) -> id to target }
-            val answers = live.mapNotNull { (id, _, answer) ->
-                answer.takeIf(HomeworkPage::isAnswerPage)?.let { id to it }
-            }.toMap()
-            return HomeworkDetails(cache, targets, answers)
+            return HomeworkDetails(cache, live.toMap())
         }
     }
 }

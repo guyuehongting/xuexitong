@@ -40,14 +40,15 @@ class HomeworkDetailTest {
 
     @Test fun targetsUseOpaqueIdsAndOnlyTheExactLiveSnapshot() {
         val tasks = listOf(first, "", workPage).mapIndexed { index, url ->
-            HomeworkTask("fixture-$index", "course", "Course", "Same title", url = url)
+            HomeworkTask("fixture-$index", "course", "Course", "Same title", url = url,
+                mobileDetailUrl = url.takeIf { index == 2 })
         }
         val account = "synthetic-account"
         val snapshot = ChaoxingApi.Snapshot(1, tasks)
         val cache = HomeworkCache.from(account, snapshot)
         val details = HomeworkDetails.from(account, cache, snapshot.copy(tasks = tasks.reversed()))
         val targets = details.targetsFor(cache)
-        assertEquals(first, targets[cache.tasks[0].reminderId])
+        assertNull(targets[cache.tasks[0].reminderId])
         assertNull(targets[cache.tasks[1].reminderId])
         // 官方入口页（/work/phone/task-work）也要映射成可点的详情目标。
         assertEquals(workPage, targets[cache.tasks[2].reminderId])

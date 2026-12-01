@@ -19,6 +19,7 @@ data class HomeworkTask(
     val remainingMillis: Long = 0,
     /** 详情页自己给出的答题页地址；只留在内存，不写入缓存。 */
     val answerUrl: String = "",
+    val mobileDetailUrl: String? = null,
 ) {
     val isTodo: Boolean get() = status == TaskStatus.TODO.name
 }

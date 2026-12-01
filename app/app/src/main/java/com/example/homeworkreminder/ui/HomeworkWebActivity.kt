@@ -1,9 +1,11 @@
 package com.example.homeworkreminder.ui
 
 import android.annotation.SuppressLint
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import android.graphics.Bitmap
 import android.os.Bundle
+import android.net.Uri
+import android.webkit.ValueCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Context
 import android.content.Intent
 import android.util.Log
@@ -34,15 +36,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 class HomeworkWebActivity : ComponentActivity() {
     companion object {
         private const val EXTRA_DETAIL = "homework_detail"
-        private const val EXTRA_ANSWER = "homework_answer_route"
-        private data class PendingDetail(val target: String, val answer: String?, val stillCurrent: () -> Boolean)
+        private data class PendingDetail(val target: String, val stillCurrent: () -> Boolean)
         private var pendingDetail: PendingDetail? = null
 
         /** @param answer 详情页自己给出的答题页地址；为空表示站点没提供，不提供入口。 */
-        internal fun openDetail(context: Context, url: String, answer: String?, stillCurrent: () -> Boolean) {
-            val target = HomeworkPage.detailTarget(url) ?: return
-            val answerTarget = answer?.takeIf(HomeworkPage::isAnswerPage)
-            pendingDetail = PendingDetail(target, answerTarget, stillCurrent)
+        internal fun openDetail(context: Context, url: String, stillCurrent: () -> Boolean) {
+            val target = HomeworkPage.mobileDetail(url) ?: return
+            pendingDetail = PendingDetail(target, stillCurrent)
             try {
                 context.startActivity(Intent(context, HomeworkWebActivity::class.java).putExtra(EXTRA_DETAIL, true))
             } catch (error: RuntimeException) {
@@ -52,10 +52,8 @@ class HomeworkWebActivity : ComponentActivity() {
         }
     }
 
-    private var initialTarget = HomeworkPage.entry
-    private var detailMode = false
-    private var answerTarget: String? = null
-    private var answerGuard: (() -> Boolean)? = null
+    private lateinit var initialTarget: String
+    private var sessionGuard: (() -> Boolean)? = null
     private var browser: WebView? = null
     private var navigationNotice by mutableStateOf<String?>(null)
     private var rendererGone by mutableStateOf(false)
@@ -63,29 +61,43 @@ class HomeworkWebActivity : ComponentActivity() {
     private var loading by mutableStateOf(true)
     private var failed by mutableStateOf(false)
 
+    private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private var pickerOpen = false
+    private val picker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        pickerOpen = false
+        val callback = fileCallback
+        fileCallback = null
+        if (callback != null) {
+            val files = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
+            callback.onReceiveValue(files?.takeIf { uris ->
+                sessionGuard?.invoke() == true && uris.all { uri ->
+                    uri.scheme == "content" && !uri.authority.isNullOrBlank() &&
+                        checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(),
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                }
+            })
+        }
+    }
+
+    private fun cancelPicker() {
+        val callback = fileCallback
+        fileCallback = null
+        callback?.onReceiveValue(null)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         NavDiag.event("SESSION_${BuildConfig.VERSION_NAME}_${BuildConfig.VERSION_CODE}")
-        val answerMode = intent.getBooleanExtra(EXTRA_ANSWER, false)
-        detailMode = intent.getBooleanExtra(EXTRA_DETAIL, false) || answerMode
-        if (detailMode) {
-            val pending = pendingDetail
-            pendingDetail = null
-            val current = pending?.takeIf { it.stillCurrent() }
-            // 答题地址是站点自己给出的，这里只复验白名单与答题页路径，不做任何改写。
-            val target = if (answerMode) current?.answer?.takeIf(HomeworkPage::isAnswerPage)
-                else HomeworkPage.detailTarget(current?.target)
-            if (target == null || savedInstanceState != null) {
-                android.widget.Toast.makeText(this, "详情链接已失效，请返回作业重新打开或同步。", android.widget.Toast.LENGTH_SHORT).show()
-                finish()
-                return
-            }
-            initialTarget = target
-            if (!answerMode) {
-                answerTarget = current?.answer
-                answerGuard = current?.stillCurrent
-            }
+        val pending = pendingDetail
+        pendingDetail = null
+        val current = pending?.takeIf { intent.getBooleanExtra(EXTRA_DETAIL, false) && it.stillCurrent() }
+        if (current == null || savedInstanceState != null) {
+            android.widget.Toast.makeText(this, "详情链接已失效，请返回作业重新同步。", android.widget.Toast.LENGTH_SHORT).show()
+            finish()
+            return
         }
+        initialTarget = current.target
+        sessionGuard = current.stillCurrent
         setContent {
             MaterialTheme {
                 BackHandler { back() }
@@ -93,13 +105,11 @@ class HomeworkWebActivity : ComponentActivity() {
                     Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                             TextButton(onClick = { finish() }) { Text("返回作业") }
-                            if (detailMode && answerTarget != null) {
-                                TextButton(onClick = ::openAnswerRoute) { Text("打开手机答题页") }
-                            }
+
                         }
                         navigationNotice?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
                         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        if (failed) TextButton(onClick = ::retry) { Text(if (detailMode) "重试：打开作业详情" else "重试：打开官方课程网页") }
+                        if (failed) TextButton(onClick = ::retry) { Text("重试：打开作业详情") }
                         if (!rendererGone) key(rendererFailures) {
                             AndroidView(factory = { createBrowser() }, modifier = Modifier.weight(1f).fillMaxWidth())
                         }
@@ -110,6 +120,10 @@ class HomeworkWebActivity : ComponentActivity() {
     }
 
     private fun retry() {
+        if (sessionGuard?.invoke() != true) {
+            fail("DETAIL_EXPIRED", "详情链接已失效，请返回作业重新同步。")
+            return
+        }
         navigationNotice = null
         failed = false
         loading = true
@@ -119,32 +133,6 @@ class HomeworkWebActivity : ComponentActivity() {
     private fun back() {
         navigationNotice = null
         browser?.takeIf { it.canGoBack() }?.goBack() ?: finish()
-    }
-
-    /**
-     * 显式入口：只打开详情页自己给出的答题地址，不做路径改写、不拼参数、不模拟桥。
-     * 会话已失效则只提示，不静默降级。
-     */
-    private fun openAnswerRoute() {
-        val guard = answerGuard
-        val target = answerTarget
-        if (guard == null || target == null || !guard() || !HomeworkPage.isAnswerPage(target)) {
-            NavDiag.event("ANSWER_ROUTE_UNAVAILABLE")
-            android.widget.Toast.makeText(this, "答题页入口暂不可用，请返回作业重新打开。", android.widget.Toast.LENGTH_SHORT).show()
-            return
-        }
-        NavDiag.event("ANSWER_ROUTE_OPEN")
-        pendingDetail = PendingDetail(target, target, guard)
-        try {
-            startActivity(
-                Intent(this, HomeworkWebActivity::class.java)
-                    .putExtra(EXTRA_DETAIL, true)
-                    .putExtra(EXTRA_ANSWER, true)
-            )
-        } catch (error: RuntimeException) {
-            pendingDetail = null
-            throw error
-        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -173,6 +161,27 @@ class HomeworkWebActivity : ComponentActivity() {
             // 与普通链接走同一条白名单校验；不再经过隐藏子窗口、手势时间窗和仅 GET 的闸门。
         }
         webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+                if (view !== browser || pickerOpen || failed || loading || sessionGuard?.invoke() != true ||
+                    !HomeworkPage.allowed(view.url) || params.isCaptureEnabled ||
+                    params.mode !in setOf(FileChooserParams.MODE_OPEN, FileChooserParams.MODE_OPEN_MULTIPLE)) return false
+                fileCallback = callback
+                pickerOpen = true
+                try {
+                    picker.launch(params.createIntent().apply {
+                        action = Intent.ACTION_OPEN_DOCUMENT
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        setPackage(null)
+                        component = null
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
+                    })
+                } catch (_: android.content.ActivityNotFoundException) {
+                    pickerOpen = false
+                    cancelPicker()
+                }
+                return true
+            }
+
             override fun onConsoleMessage(message: ConsoleMessage): Boolean {
                 // 只记级别，不记正文；返回 true 同时阻止默认实现把脚本正文写进 logcat。
                 NavDiag.event("CONSOLE_${message.messageLevel().name}")
@@ -182,6 +191,7 @@ class HomeworkWebActivity : ComponentActivity() {
         webViewClient = object : WebViewClient() {
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                 if (browser === view) {
+                    cancelPicker()
                     NavDiag.event("RENDERER_GONE")
                     browser = null
                     rendererGone = true
@@ -196,13 +206,10 @@ class HomeworkWebActivity : ComponentActivity() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (browser !== view) return true
                 val destination = request.url.toString()
-                val staleAnswer = request.isForMainFrame && answerTarget != null &&
-                    destination.toHttpUrlOrNull() == answerTarget?.toHttpUrlOrNull() && answerGuard?.invoke() != true
-                val blocked = staleAnswer || !HomeworkPage.allowed(destination)
+                val blocked = !HomeworkPage.allowed(destination)
                 NavDiag.event(HomeworkPage.navLabel(request.url.toString(), request.isForMainFrame, request.method))
                 if (request.isForMainFrame) {
-                    if (staleAnswer) signal("ANSWER_ROUTE_UNAVAILABLE", "答题页入口暂不可用，请返回作业重新打开。")
-                    else if (blocked) signal("NAV_BLOCKED", "此链接不在允许的学习通网页范围内，未打开。")
+                    if (blocked) signal("NAV_BLOCKED", "此链接不在允许的学习通网页范围内，未打开。")
                     else navigationNotice = null
                 } else if (blocked) {
                     NavDiag.event("SUBFRAME_BLOCKED_${HomeworkPage.blockedRequestLabel(request.url.toString())}")
@@ -213,6 +220,7 @@ class HomeworkWebActivity : ComponentActivity() {
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 if (browser !== view) return
+                cancelPicker()
                 loading = true
                 failed = !HomeworkPage.allowed(url)
                 NavDiag.event(if (failed) "PAGE_START_BLOCK" else "PAGE_START_ALLOW")
@@ -229,13 +237,14 @@ class HomeworkWebActivity : ComponentActivity() {
                 if (!failed) NavDiag.event("PAGE_ROUTE_${HomeworkPage.routeLabel(url)}")
                 // 主框架完成即收起进度条；SPA 改写历史时 url 可能与 view.url 不同。
                 loading = false
-                if (detailMode && !failed && url == view.url && answerGuard?.invoke() == true) {
-                    installAnswerClick(view, url)
-                }
+
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
-                if (browser === view) NavDiag.event(if (isReload) "HISTORY_RELOAD" else "HISTORY")
+                if (browser === view) {
+                    cancelPicker()
+                    NavDiag.event(if (isReload) "HISTORY_RELOAD" else "HISTORY")
+                }
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -255,27 +264,6 @@ class HomeworkWebActivity : ComponentActivity() {
         loadUrl(initialTarget)
     }
 
-    private val answerClickScript by lazy {
-        assets.open("homework-answer-click.js").bufferedReader().use { it.readText() }
-    }
-
-    private fun installAnswerClick(view: WebView, url: String) {
-        val target = answerTarget ?: return
-        if (!HomeworkPage.canAdaptAnswerClick(initialTarget, url, target)) {
-            if (HomeworkPage.routeLabel(url) == "PHONE_DETAIL") NavDiag.event("ANSWER_ADAPT_IDENTITY_UNVERIFIED")
-            return
-        }
-        val script = "($answerClickScript)(${org.json.JSONObject.quote(url)}, ${org.json.JSONObject.quote(target)})"
-        view.evaluateJavascript(script) { result ->
-            if (browser === view && view.url == url) NavDiag.event(when (result) {
-                "\"installed\"" -> "ANSWER_ADAPT_INSTALLED"
-                "\"ambiguous\"" -> "ANSWER_ADAPT_AMBIGUOUS"
-                "\"missing\"" -> "ANSWER_ADAPT_NO_CONTROL"
-                else -> "ANSWER_ADAPT_SKIPPED"
-            })
-        }
-    }
-
     private fun signal(kind: String, notice: String?) {
         navigationNotice = notice
         debugEvent(kind)
@@ -285,7 +273,7 @@ class HomeworkWebActivity : ComponentActivity() {
         if (BuildConfig.DEBUG) Log.d("HomeworkWebNav", kind)
     }
 
-    private fun fail(kind: String = "LOAD_FAILED", notice: String = if (detailMode) "作业详情加载失败，可重试或返回作业。" else "官方课程网页加载失败，可返回作业重试。") {
+    private fun fail(kind: String = "LOAD_FAILED", notice: String = "作业详情加载失败，可重试或返回作业。") {
         NavDiag.event("FAIL_$kind")
         signal(kind, notice)
         failed = true
@@ -293,6 +281,7 @@ class HomeworkWebActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        cancelPicker()
         browser?.let {
             (it.parent as? android.view.ViewGroup)?.removeView(it)
             it.destroy()

@@ -13,24 +13,20 @@ class HomeworkPageTest {
         assertEquals("NAV_MAIN_POST_ALLOW", HomeworkPage.navLabel(entry, true, "POST"))
         assertFalse(HomeworkPage.allowed("jsbridge://fixture"))
     }
-    @Test fun adaptsOnlyExactPhoneDetailWithMatchingWorkIdentity() {
+    @Test fun selectsOnlyUnambiguousSameAssignmentMobileDetail() {
         val host = "https://mooc1.chaoxing.com"
         val ids = "workId=w1&courseId=c1&classId=b1"
-        val initial = "$host/work/phone/task-work?$ids"
-        val current = "$host/mooc-ans/work/phone/task-work?$ids&from=fixture"
+        val mobile = "$host/mooc-ans/work/phone/task-work?$ids&sig=fixture%2f%2B"
+        val legacy = "$host/mooc-ans/android/mtaskmsgspecial?$ids"
         val answer = "$host/mooc-ans/work/phone/doHomeWork?$ids"
-        assertTrue(HomeworkPage.canAdaptAnswerClick(initial, current, answer))
-        assertFalse(HomeworkPage.canAdaptAnswerClick(initial, initial, answer))
-        assertFalse(HomeworkPage.canAdaptAnswerClick(initial, answer, answer))
-        assertFalse(HomeworkPage.canAdaptAnswerClick(initial, current.replace("b1", "b2"), answer))
-        assertFalse(HomeworkPage.canAdaptAnswerClick(initial, current, answer.replace("w1", "w2")))
-        assertTrue(HomeworkPage.canAdaptAnswerClick(initial.replace("workId", "taskrefId"), current.replace("workId", "taskrefId"), answer))
-        assertFalse(HomeworkPage.canAdaptAnswerClick(initial.replace("workId=w1", "taskrefId=W1"), current, answer))
-        assertFalse(HomeworkPage.canAdaptAnswerClick(initial.replace("workId", "taskRefId"), current, answer))
-        assertFalse(HomeworkPage.canAdaptAnswerClick(initial.replace("&courseId=c1", ""), current, answer))
-        assertFalse(HomeworkPage.canAdaptAnswerClick(initial, "$current&taskrefId=w1", answer))
-        assertFalse(HomeworkPage.canAdaptAnswerClick(initial, current, "$answer&workId=w1"))
-        assertFalse(HomeworkPage.canAdaptAnswerClick(initial, current, "$answer&clazzId=b1"))
+        fun select(vararg urls: String) = HomeworkPage.selectMobileDetail(urls.toList(), "c1", "b1", "w1")
+        assertEquals(mobile, select(legacy, answer, mobile))
+        assertNull(select(legacy, answer))
+        assertNull(select(mobile.replace("b1", "b2")))
+        assertNull(select(mobile.replace("c1", "c2")))
+        assertNull(select(mobile.replace("w1", "w2")))
+        assertNull(select("$mobile&clazzId=b1"))
+        assertNull(select(mobile, "$mobile&other=1"))
     }
     @Test fun diagnosticsReportOnlyFixedCategories() {
         val origin = "https://mooc1.chaoxing.com"

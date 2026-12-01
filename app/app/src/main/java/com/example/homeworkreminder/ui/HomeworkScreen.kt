@@ -118,7 +118,6 @@ internal fun HomeworkScreen(
     onLogin: () -> Unit,
     onSync: () -> Unit,
     modifier: Modifier = Modifier,
-    onOpenWeb: (() -> Unit)? = null,
     detailIds: Set<String> = emptySet(),
     onOpenDetail: (String) -> Unit = {},
     detailPendingId: String? = null,
@@ -160,7 +159,7 @@ internal fun HomeworkScreen(
         }
     }
     Column(modifier.fillMaxSize()) {
-        HomeworkSummaryBar(snapshot, groups, now, syncing, onSync, onOpenWeb, showingCache, reminderControls)
+        HomeworkSummaryBar(snapshot, groups, now, syncing, onSync, showingCache, reminderControls)
         HomeworkNotice(
             snapshot = snapshot,
             syncing = syncing,
@@ -218,7 +217,6 @@ private fun HomeworkSummaryBar(
     now: Long,
     syncing: Boolean,
     onSync: () -> Unit,
-    onOpenWeb: (() -> Unit)?,
     showingCache: Boolean,
     reminderControls: @Composable () -> Unit,
 ) {
@@ -244,11 +242,6 @@ private fun HomeworkSummaryBar(
                     }
                 }
                 reminderControls()
-            }
-            if (onOpenWeb != null) {
-                TextButton(onClick = onOpenWeb, modifier = Modifier.padding(start = 8.dp)) {
-                    Text("官方课程网页")
-                }
             }
             Text(
                 summaryCaption(snapshot, now, showingCache),

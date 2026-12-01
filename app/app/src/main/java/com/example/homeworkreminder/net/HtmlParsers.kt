@@ -92,8 +92,9 @@ internal object HtmlParsers {
     }
 
     private fun parseRow(node: org.jsoup.nodes.Element, courseId: String, classId: String, courseName: String, base: String): HomeworkTask {
-        val rawLink = sequenceOf(node.attr("data"), node.selectFirst("a[href]")?.attr("href").orEmpty(), workLiteral(node.attr("onclick")).orEmpty())
-            .map { it.trim() }.firstOrNull { it.isNotEmpty() }
+        val candidates = listOf(node.attr("data")) + node.select("a[href]").map { it.attr("href") } +
+            listOfNotNull(workLiteral(node.attr("onclick")))
+        val rawLink = candidates.map { it.trim() }.firstOrNull { it.isNotEmpty() }
             ?: throw UnrecognizedWorkList(SyncDiagnostic.Reason.Category.LIST_ROWS)
         val link = officialLink(rawLink, base)?.toHttpUrlOrNull()
             ?.takeIf { it.isHttps && it.host in MOOC_HOSTS && it.port == 443 && it.username.isEmpty() && it.password.isEmpty() }
@@ -119,6 +120,9 @@ internal object HtmlParsers {
             deadline = 0,
             deadlineText = remainingText,
             remainingMillis = parseRemaining(remainingText),
+            mobileDetailUrl = com.example.homeworkreminder.ui.HomeworkPage.selectMobileDetail(
+                candidates.mapNotNull { officialLink(it.trim(), base) }, courseId, classId, id,
+            ),
         )
     }
 

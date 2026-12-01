@@ -137,7 +137,6 @@ class MainActivity : ComponentActivity() {
                     }) { modifier ->
                         HomeworkScreen(
                             snapshot, showingCache, signedIn, syncing, error, ::login, ::syncHomework, modifier,
-                            onOpenWeb = { startActivity(Intent(this@MainActivity, HomeworkWebActivity::class.java)) },
                             detailIds = details?.targetsFor(snapshot)?.keys.orEmpty(),
                             onOpenDetail = ::openHomeworkDetail,
                             detailPendingId = detailRequest,
@@ -234,8 +233,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchDetail(id: String, target: String, activeAccount: String) {
-        val answer = details?.answerFor(snapshot, id)
-        HomeworkWebActivity.openDetail(this, target, answer) {
+        HomeworkWebActivity.openDetail(this, target) {
             signedIn && account == activeAccount && currentAccount() == activeAccount &&
                 details?.targetsFor(snapshot)?.get(id) == target
         }
