@@ -5,7 +5,7 @@ import com.example.homeworkreminder.net.MOOC_HOSTS
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal object HomeworkPage {
-    const val entry = "https://i.xuexitong.com/base"
+    const val entry = "https://mooc1.chaoxing.com/course/phone/courselisthead"
 
     fun allowed(url: String?): Boolean = rejection(url) == null
 

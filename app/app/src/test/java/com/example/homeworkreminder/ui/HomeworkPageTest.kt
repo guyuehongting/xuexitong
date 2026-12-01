@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HomeworkPageTest {
+    @Test fun officialCourseEntryIsWebOnly() {
+        val entry = HomeworkPage.entry
+        assertEquals("https://mooc1.chaoxing.com/course/phone/courselisthead", entry)
+        assertNull(HomeworkPage.detailTarget(entry))
+        assertFalse(HomeworkPage.isAnswerPage(entry))
+        assertEquals("NAV_MAIN_GET_ALLOW", HomeworkPage.navLabel(entry, true, "GET"))
+        assertEquals("NAV_MAIN_POST_ALLOW", HomeworkPage.navLabel(entry, true, "POST"))
+        assertFalse(HomeworkPage.allowed("jsbridge://fixture"))
+    }
     @Test fun adaptsOnlyExactPhoneDetailWithMatchingWorkIdentity() {
         val host = "https://mooc1.chaoxing.com"
         val ids = "workId=w1&courseId=c1&classId=b1"

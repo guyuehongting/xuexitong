@@ -99,7 +99,7 @@ class HomeworkWebActivity : ComponentActivity() {
                         }
                         navigationNotice?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
                         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        if (failed) TextButton(onClick = ::retry) { Text(if (detailMode) "重试：打开作业详情" else "重试：打开学习通入口") }
+                        if (failed) TextButton(onClick = ::retry) { Text(if (detailMode) "重试：打开作业详情" else "重试：打开官方课程网页") }
                         if (!rendererGone) key(rendererFailures) {
                             AndroidView(factory = { createBrowser() }, modifier = Modifier.weight(1f).fillMaxWidth())
                         }
@@ -229,7 +229,7 @@ class HomeworkWebActivity : ComponentActivity() {
                 if (!failed) NavDiag.event("PAGE_ROUTE_${HomeworkPage.routeLabel(url)}")
                 // 主框架完成即收起进度条；SPA 改写历史时 url 可能与 view.url 不同。
                 loading = false
-                if (!failed && url == view.url && answerGuard?.invoke() == true) {
+                if (detailMode && !failed && url == view.url && answerGuard?.invoke() == true) {
                     installAnswerClick(view, url)
                 }
             }
@@ -285,7 +285,7 @@ class HomeworkWebActivity : ComponentActivity() {
         if (BuildConfig.DEBUG) Log.d("HomeworkWebNav", kind)
     }
 
-    private fun fail(kind: String = "LOAD_FAILED", notice: String = if (detailMode) "作业详情加载失败，可重试或返回作业。" else "学习通网页加载失败，可返回入口重试。") {
+    private fun fail(kind: String = "LOAD_FAILED", notice: String = if (detailMode) "作业详情加载失败，可重试或返回作业。" else "官方课程网页加载失败，可返回作业重试。") {
         NavDiag.event("FAIL_$kind")
         signal(kind, notice)
         failed = true

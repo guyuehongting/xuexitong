@@ -24,9 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ExitToApp
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.ExitToApp
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Refresh
@@ -238,11 +236,6 @@ private fun HomeworkSummaryBar(
                 SummaryCell(today, "今日", MaterialTheme.colorScheme.tertiary, Modifier.weight(1f))
                 SummaryDivider()
                 SummaryCell(overdue, "已过期", MaterialTheme.colorScheme.error, Modifier.weight(1f))
-                if (onOpenWeb != null) {
-                    IconButton(onClick = onOpenWeb) {
-                        Icon(Icons.AutoMirrored.Outlined.ExitToApp, contentDescription = "打开学习通网页")
-                    }
-                }
                 IconButton(onClick = onSync, enabled = !syncing) {
                     if (syncing) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -251,6 +244,11 @@ private fun HomeworkSummaryBar(
                     }
                 }
                 reminderControls()
+            }
+            if (onOpenWeb != null) {
+                TextButton(onClick = onOpenWeb, modifier = Modifier.padding(start = 8.dp)) {
+                    Text("官方课程网页")
+                }
             }
             Text(
                 summaryCaption(snapshot, now, showingCache),
