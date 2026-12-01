@@ -42,10 +42,13 @@ internal fun accountId(cookie: String?): String? = cookie?.split(';')?.firstNotN
 
 internal fun currentAccount(): String? = accountId(CookieManager.getInstance().getCookie(COURSE_URL.toString()))
 
+internal data class LoadedPage(val body: String, val finalUrl: String)
+
 internal class ChaoxingApi(
     private val load: suspend (HttpUrl) -> String,
     private val nowMillis: () -> Long = System::currentTimeMillis,
     private val onAnswerLink: (String) -> Unit = {},
+    private val loadDetailPage: (suspend (HttpUrl) -> LoadedPage)? = null,
 ) {
     internal var listStructure: SyncDiagnostic.ListStructure? = null
         private set
@@ -56,7 +59,8 @@ internal class ChaoxingApi(
             onResponse: (WorkListResponse) -> Unit = {},
             onAnswerLink: (String) -> Unit = {},
         ) = ChaoxingApi(
-            load = { loadChaoxingPage(it, userAgent, onRedirect, onResponse) },
+            load = { loadChaoxingPage(it, userAgent, onRedirect, onResponse).body },
+            loadDetailPage = { loadChaoxingPage(it, userAgent, onRedirect, onResponse) },
             onAnswerLink = onAnswerLink,
         )
     }
@@ -135,15 +139,21 @@ internal class ChaoxingApi(
             listStructure = null
             onProgress(Progress(SyncDiagnostic.Stage.WORK_DETAIL, index + 1, tasks.size))
             readPart(SyncDiagnostic.Stage.WORK_DETAIL, index, tasks.size) {
-                val html = load(task.url.toHttpUrl())
+                val request = task.url.toHttpUrl()
+                val loaded = loadDetailPage?.invoke(request) ?: LoadedPage(load(request), task.url)
+                val html = loaded.body
+                val redirectedDetail = verifiedDetailRedirect(task.url, loaded.finalUrl)
+                onAnswerLink(if (redirectedDetail != null) "DETAIL_RESPONSE_PHONE_MATCH"
+                    else if (task.url == loaded.finalUrl) "DETAIL_RESPONSE_UNCHANGED" else "DETAIL_RESPONSE_REDIRECT_UNVERIFIED")
                 val detail = HtmlParsers.parseWorkDetail(
                     html, task.publishText, nowMillis(), task.remainingMillis,
                 )
-                val answer = WorkAnswerLink.extract(html, task.url)
+                val answer = WorkAnswerLink.extract(html, loaded.finalUrl)
                 onAnswerLink("ANSWER_LINK_${answer.outcome.name}")
                 task.copy(
                     deadline = detail.deadline,
                     deadlineText = if (detail.deadline > 0) detail.deadlineText else detail.deadlineText.ifBlank { task.deadlineText },
+                    mobileDetailUrl = task.mobileDetailUrl ?: redirectedDetail,
                     answerUrl = answer.url.orEmpty(),
                 )
             }
@@ -198,7 +208,7 @@ private suspend fun loadChaoxingPage(
     userAgent: String,
     onRedirect: () -> Unit,
     onResponse: (WorkListResponse) -> Unit,
-): String = runInterruptible(Dispatchers.IO) {
+): LoadedPage = runInterruptible(Dispatchers.IO) {
     var target = url
     val cookies = CookieManager.getInstance()
     repeat(5) {
@@ -230,7 +240,7 @@ private suspend fun loadChaoxingPage(
                 if (body.contains("id=\"loginForm\"") || body.contains("id=\"pwd\"") && body.contains("passport2.chaoxing.com")) {
                     throw LoginRequired()
                 }
-                return@runInterruptible body
+                return@runInterruptible LoadedPage(body, response.request.url.toString())
             }
         }
     }
