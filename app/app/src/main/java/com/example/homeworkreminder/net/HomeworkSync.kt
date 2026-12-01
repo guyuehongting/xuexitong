@@ -63,7 +63,11 @@ internal class HomeworkSync(
 internal class HomeworkDetails private constructor(
     private val cache: HomeworkCache,
     private val targets: Map<String, String>,
+    private val answers: Map<String, String> = emptyMap(),
 ) {
+    fun answerFor(displayed: HomeworkCache?, id: String): String? =
+        if (displayed === cache) answers[id] else null
+
     fun targetsFor(displayed: HomeworkCache?): Map<String, String> =
         if (displayed === cache) targets else emptyMap()
 
@@ -76,7 +80,12 @@ internal class HomeworkDetails private constructor(
                 val target = HomeworkPage.mobileDetail(task.mobileDetailUrl)
                 if (id in ids && target != null) id to target else null
             }
-            return HomeworkDetails(cache, live.toMap())
+            val targets = live.toMap()
+            val answers = snapshot.tasks.mapNotNull { task ->
+                val id = HomeworkCache.reminderKey(account, task.key)
+                HomeworkPage.verifiedPhoneAnswer(targets[id], task.answerUrl)?.let { id to it }
+            }.toMap()
+            return HomeworkDetails(cache, targets, answers)
         }
     }
 }

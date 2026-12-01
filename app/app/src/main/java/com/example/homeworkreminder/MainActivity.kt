@@ -233,7 +233,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchDetail(id: String, target: String, activeAccount: String) {
-        HomeworkWebActivity.openDetail(this, target) {
+        HomeworkWebActivity.openDetail(this, target, details?.answerFor(snapshot, id)) {
             signedIn && account == activeAccount && currentAccount() == activeAccount &&
                 details?.targetsFor(snapshot)?.get(id) == target
         }

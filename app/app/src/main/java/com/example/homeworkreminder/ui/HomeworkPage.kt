@@ -61,6 +61,20 @@ internal object HomeworkPage {
 
     fun mobileDetail(url: String?): String? = detailTarget(url)?.takeIf { routeLabel(it) == "PHONE_DETAIL" }
 
+    fun verifiedPhoneAnswer(detail: String?, answer: String?): String? {
+        val source = mobileDetail(detail)?.toHttpUrlOrNull() ?: return null
+        if (routeLabel(answer) != "PHONE_ANSWER") return null
+        val target = answer?.toHttpUrlOrNull() ?: return null
+        if (target.host != source.host || target.fragment != null || target.queryParameterValues("workId").size != 1) return null
+        fun identity(url: okhttp3.HttpUrl): List<String>? {
+            fun one(vararg keys: String) = keys.flatMap(url::queryParameterValues).singleOrNull()?.takeIf(String::isNotBlank)
+            return listOf(one("courseId") ?: return null, one("classId", "clazzId") ?: return null,
+                one("taskrefId", "workId") ?: return null)
+        }
+        val expected = identity(source) ?: return null
+        return answer.takeIf { identity(target) == expected }
+    }
+
     fun selectMobileDetail(candidates: List<String>, course: String, clazz: String, work: String?): String? {
         if (work.isNullOrBlank()) return null
         return candidates.distinct().filter { raw ->

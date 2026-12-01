@@ -154,7 +154,9 @@ internal class ChaoxingApi(
                     deadline = detail.deadline,
                     deadlineText = if (detail.deadline > 0) detail.deadlineText else detail.deadlineText.ifBlank { task.deadlineText },
                     mobileDetailUrl = task.mobileDetailUrl ?: redirectedDetail,
-                    answerUrl = answer.url.orEmpty(),
+                    answerUrl = com.example.homeworkreminder.ui.HomeworkPage.verifiedPhoneAnswer(
+                        loaded.finalUrl.takeIf { it == (task.mobileDetailUrl ?: redirectedDetail) }, answer.url,
+                    ).orEmpty(),
                 )
             }
         }

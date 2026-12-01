@@ -1,5 +1,6 @@
 package com.example.homeworkreminder.ui
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.os.Bundle
@@ -36,13 +37,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 class HomeworkWebActivity : ComponentActivity() {
     companion object {
         private const val EXTRA_DETAIL = "homework_detail"
-        private data class PendingDetail(val target: String, val stillCurrent: () -> Boolean)
+        private data class PendingDetail(val target: String, val answer: String?, val stillCurrent: () -> Boolean)
         private var pendingDetail: PendingDetail? = null
 
         /** @param answer 详情页自己给出的答题页地址；为空表示站点没提供，不提供入口。 */
-        internal fun openDetail(context: Context, url: String, stillCurrent: () -> Boolean) {
+        internal fun openDetail(context: Context, url: String, answer: String?, stillCurrent: () -> Boolean) {
             val target = HomeworkPage.mobileDetail(url) ?: return
-            pendingDetail = PendingDetail(target, stillCurrent)
+            pendingDetail = PendingDetail(target, HomeworkPage.verifiedPhoneAnswer(target, answer), stillCurrent)
             try {
                 context.startActivity(Intent(context, HomeworkWebActivity::class.java).putExtra(EXTRA_DETAIL, true))
             } catch (error: RuntimeException) {
@@ -53,6 +54,7 @@ class HomeworkWebActivity : ComponentActivity() {
     }
 
     private lateinit var initialTarget: String
+    private var answerTarget: String? = null
     private var sessionGuard: (() -> Boolean)? = null
     private var browser: WebView? = null
     private var navigationNotice by mutableStateOf<String?>(null)
@@ -98,6 +100,7 @@ class HomeworkWebActivity : ComponentActivity() {
         }
         initialTarget = current.target
         sessionGuard = current.stillCurrent
+        answerTarget = current.answer
         setContent {
             MaterialTheme {
                 BackHandler { back() }
@@ -206,7 +209,9 @@ class HomeworkWebActivity : ComponentActivity() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (browser !== view) return true
                 val destination = request.url.toString()
-                val blocked = !HomeworkPage.allowed(destination)
+                val blocked = !HomeworkPage.allowed(destination) ||
+                    (request.isForMainFrame && destination.toHttpUrlOrNull() == answerTarget?.toHttpUrlOrNull() &&
+                        sessionGuard?.invoke() != true)
                 NavDiag.event(HomeworkPage.navLabel(request.url.toString(), request.isForMainFrame, request.method))
                 if (request.isForMainFrame) {
                     if (blocked) signal("NAV_BLOCKED", "此链接不在允许的学习通网页范围内，未打开。")
@@ -237,7 +242,23 @@ class HomeworkWebActivity : ComponentActivity() {
                 if (!failed) NavDiag.event("PAGE_ROUTE_${HomeworkPage.routeLabel(url)}")
                 // 主框架完成即收起进度条；SPA 改写历史时 url 可能与 view.url 不同。
                 loading = false
-
+                if (!failed && url == initialTarget && url == view.url && sessionGuard?.invoke() == true) {
+                    val vx = url.toHttpUrlOrNull()?.queryParameterValues("vx")
+                    NavDiag.event(if (vx == listOf("1")) "DETAIL_VX_ONE" else "DETAIL_VX_OTHER")
+                    val target = answerTarget
+                    if (target == null) NavDiag.event("ANSWER_ADAPT_NO_VERIFIED_LINK")
+                    else {
+                        val script = "($answerClickScript)(${org.json.JSONObject.quote(url)}, ${org.json.JSONObject.quote(target)})"
+                        view.evaluateJavascript(script) { result ->
+                            if (browser === view && view.url == url) NavDiag.event(when (result) {
+                                "\"installed\"" -> "ANSWER_ADAPT_INSTALLED"
+                                "\"ambiguous\"" -> "ANSWER_ADAPT_AMBIGUOUS"
+                                "\"missing\"" -> "ANSWER_ADAPT_NO_CONTROL"
+                                else -> "ANSWER_ADAPT_SKIPPED"
+                            })
+                        }
+                    }
+                }
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
@@ -262,6 +283,10 @@ class HomeworkWebActivity : ComponentActivity() {
             }
         }
         loadUrl(initialTarget)
+    }
+
+    private val answerClickScript by lazy {
+        assets.open("homework-answer-click.js").bufferedReader().use { it.readText() }
     }
 
     private fun signal(kind: String, notice: String?) {
