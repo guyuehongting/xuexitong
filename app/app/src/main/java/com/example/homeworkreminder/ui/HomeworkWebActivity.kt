@@ -250,12 +250,18 @@ class HomeworkWebActivity : ComponentActivity() {
                     else {
                         val script = "($answerClickScript)(${org.json.JSONObject.quote(url)}, ${org.json.JSONObject.quote(target)})"
                         view.evaluateJavascript(script) { result ->
-                            if (browser === view && view.url == url) NavDiag.event(when (result) {
-                                "\"installed\"" -> "ANSWER_ADAPT_INSTALLED"
-                                "\"ambiguous\"" -> "ANSWER_ADAPT_AMBIGUOUS"
-                                "\"missing\"" -> "ANSWER_ADAPT_NO_CONTROL"
-                                else -> "ANSWER_ADAPT_SKIPPED"
-                            })
+                            if (browser === view && view.url == url) {
+                                // 只上报固定状态与是否原位替换，不含地址或正文。
+                                val parts = result.trim('"').split(':')
+                                NavDiag.event(when (parts.firstOrNull()) {
+                                    "installed" -> "ANSWER_ADAPT_INSTALLED"
+                                    "ambiguous" -> "ANSWER_ADAPT_AMBIGUOUS"
+                                    "missing" -> "ANSWER_ADAPT_NO_CONTROL"
+                                    else -> "ANSWER_ADAPT_SKIPPED"
+                                })
+                                NavDiag.event(if (parts.getOrNull(1) == "replaced") "ANSWER_ADAPT_CONTROL_REPLACED"
+                                    else "ANSWER_ADAPT_CONTROL_KEEP_ORIGINAL")
+                            }
                         }
                     }
                 }
