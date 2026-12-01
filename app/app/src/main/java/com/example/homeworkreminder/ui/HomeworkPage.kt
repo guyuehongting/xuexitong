@@ -59,6 +59,23 @@ internal object HomeworkPage {
         "/mooc-ans/work/doHomeWorkNew",
     )
 
+    /** Compare observed IDs exactly; never derive a work ID from a task reference. */
+    fun canAdaptAnswerClick(initial: String, current: String, answer: String): Boolean {
+        if (detailTarget(initial) == null || detailTarget(current) == null || !isAnswerPage(answer)) return false
+        val source = initial.toHttpUrlOrNull() ?: return false
+        val page = current.toHttpUrlOrNull() ?: return false
+        val target = answer.toHttpUrlOrNull() ?: return false
+        if (URI(current).rawPath != "/mooc-ans/work/phone/task-work" || URI(answer).rawFragment != null) return false
+        fun identity(url: okhttp3.HttpUrl, vararg idNames: String): List<String>? {
+            fun one(vararg names: String): String? = names.flatMap(url::queryParameterValues)
+                .singleOrNull()?.takeIf { it.isNotBlank() }
+            return listOf(one("courseId") ?: return null, one("classId", "clazzId") ?: return null,
+                one(*idNames) ?: return null)
+        }
+        val expected = identity(source, "taskrefId", "workId") ?: return false
+        return identity(page, "taskrefId", "workId") == expected && identity(target, "workId") == expected
+    }
+
     /** Fixed labels only: never emit the host, path, or query from a page. */
     fun routeLabel(url: String?): String {
         if (!allowed(url)) return "OTHER"

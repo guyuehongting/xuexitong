@@ -4,6 +4,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HomeworkPageTest {
+    @Test fun adaptsOnlyExactPhoneDetailWithMatchingWorkIdentity() {
+        val host = "https://mooc1.chaoxing.com"
+        val ids = "workId=w1&courseId=c1&classId=b1"
+        val initial = "$host/work/phone/task-work?$ids"
+        val current = "$host/mooc-ans/work/phone/task-work?$ids&from=fixture"
+        val answer = "$host/mooc-ans/work/phone/doHomeWork?$ids"
+        assertTrue(HomeworkPage.canAdaptAnswerClick(initial, current, answer))
+        assertFalse(HomeworkPage.canAdaptAnswerClick(initial, initial, answer))
+        assertFalse(HomeworkPage.canAdaptAnswerClick(initial, answer, answer))
+        assertFalse(HomeworkPage.canAdaptAnswerClick(initial, current.replace("b1", "b2"), answer))
+        assertFalse(HomeworkPage.canAdaptAnswerClick(initial, current, answer.replace("w1", "w2")))
+        assertTrue(HomeworkPage.canAdaptAnswerClick(initial.replace("workId", "taskrefId"), current.replace("workId", "taskrefId"), answer))
+        assertFalse(HomeworkPage.canAdaptAnswerClick(initial.replace("workId=w1", "taskrefId=W1"), current, answer))
+        assertFalse(HomeworkPage.canAdaptAnswerClick(initial.replace("workId", "taskRefId"), current, answer))
+        assertFalse(HomeworkPage.canAdaptAnswerClick(initial.replace("&courseId=c1", ""), current, answer))
+        assertFalse(HomeworkPage.canAdaptAnswerClick(initial, "$current&taskrefId=w1", answer))
+        assertFalse(HomeworkPage.canAdaptAnswerClick(initial, current, "$answer&workId=w1"))
+        assertFalse(HomeworkPage.canAdaptAnswerClick(initial, current, "$answer&clazzId=b1"))
+    }
     @Test fun diagnosticsReportOnlyFixedCategories() {
         val origin = "https://mooc1.chaoxing.com"
         assertEquals("LEGACY_DETAIL", HomeworkPage.routeLabel("$origin/mooc-ans/android/mtaskmsgspecial?secret=fixture"))

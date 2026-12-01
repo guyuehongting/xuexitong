@@ -1,6 +1,7 @@
 package com.example.homeworkreminder.ui
 
 import android.annotation.SuppressLint
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.content.Context
@@ -194,10 +195,14 @@ class HomeworkWebActivity : ComponentActivity() {
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (browser !== view) return true
-                val blocked = !HomeworkPage.allowed(request.url.toString())
+                val destination = request.url.toString()
+                val staleAnswer = request.isForMainFrame && answerTarget != null &&
+                    destination.toHttpUrlOrNull() == answerTarget?.toHttpUrlOrNull() && answerGuard?.invoke() != true
+                val blocked = staleAnswer || !HomeworkPage.allowed(destination)
                 NavDiag.event(HomeworkPage.navLabel(request.url.toString(), request.isForMainFrame, request.method))
                 if (request.isForMainFrame) {
-                    if (blocked) signal("NAV_BLOCKED", "此链接不在允许的学习通网页范围内，未打开。")
+                    if (staleAnswer) signal("ANSWER_ROUTE_UNAVAILABLE", "答题页入口暂不可用，请返回作业重新打开。")
+                    else if (blocked) signal("NAV_BLOCKED", "此链接不在允许的学习通网页范围内，未打开。")
                     else navigationNotice = null
                 } else if (blocked) {
                     NavDiag.event("SUBFRAME_BLOCKED_${HomeworkPage.blockedRequestLabel(request.url.toString())}")
@@ -224,6 +229,9 @@ class HomeworkWebActivity : ComponentActivity() {
                 if (!failed) NavDiag.event("PAGE_ROUTE_${HomeworkPage.routeLabel(url)}")
                 // 主框架完成即收起进度条；SPA 改写历史时 url 可能与 view.url 不同。
                 loading = false
+                if (!failed && url == view.url && answerGuard?.invoke() == true) {
+                    installAnswerClick(view, url)
+                }
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
@@ -245,6 +253,27 @@ class HomeworkWebActivity : ComponentActivity() {
             }
         }
         loadUrl(initialTarget)
+    }
+
+    private val answerClickScript by lazy {
+        assets.open("homework-answer-click.js").bufferedReader().use { it.readText() }
+    }
+
+    private fun installAnswerClick(view: WebView, url: String) {
+        val target = answerTarget ?: return
+        if (!HomeworkPage.canAdaptAnswerClick(initialTarget, url, target)) {
+            if (HomeworkPage.routeLabel(url) == "PHONE_DETAIL") NavDiag.event("ANSWER_ADAPT_IDENTITY_UNVERIFIED")
+            return
+        }
+        val script = "($answerClickScript)(${org.json.JSONObject.quote(url)}, ${org.json.JSONObject.quote(target)})"
+        view.evaluateJavascript(script) { result ->
+            if (browser === view && view.url == url) NavDiag.event(when (result) {
+                "\"installed\"" -> "ANSWER_ADAPT_INSTALLED"
+                "\"ambiguous\"" -> "ANSWER_ADAPT_AMBIGUOUS"
+                "\"missing\"" -> "ANSWER_ADAPT_NO_CONTROL"
+                else -> "ANSWER_ADAPT_SKIPPED"
+            })
+        }
     }
 
     private fun signal(kind: String, notice: String?) {
