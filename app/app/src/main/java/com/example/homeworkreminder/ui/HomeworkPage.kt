@@ -59,6 +59,34 @@ internal object HomeworkPage {
         "/mooc-ans/work/doHomeWorkNew",
     )
 
+    /** Fixed labels only: never emit the host, path, or query from a page. */
+    fun routeLabel(url: String?): String {
+        if (!allowed(url)) return "OTHER"
+        val target = url?.toHttpUrlOrNull() ?: return "OTHER"
+        if (target.host !in MOOC_HOSTS) return "OTHER"
+        return when (target.encodedPath.trimEnd('/')) {
+            "/mooc-ans/android/mtaskmsgspecial" -> "LEGACY_DETAIL"
+            "/work/phone/task-work", "/mooc-ans/work/phone/task-work" -> "PHONE_DETAIL"
+            "/mooc-ans/work/phone/doHomeWork" -> "PHONE_ANSWER"
+            "/mooc-ans/work/doHomeWorkNew", "/work/doHomeWorkNew" -> "WEB_ANSWER"
+            else -> "OTHER"
+        }
+    }
+
+    fun blockedRequestLabel(url: String?): String = when (rejection(url)) {
+        "SCHEME" -> when (runCatching { URI(url.orEmpty()).scheme?.lowercase() }.getOrNull()) {
+            "js", "jsbridge", "cx" -> "BRIDGE_CANDIDATE"
+            "http" -> "CLEARTEXT"
+            "intent" -> "INTENT"
+            else -> "OTHER_SCHEME"
+        }
+        "HOST" -> "HOST"
+        "PORT" -> "PORT"
+        "USERINFO" -> "USERINFO"
+        "INVALID_URL" -> "INVALID_URL"
+        else -> "ALLOWED"
+    }
+
     /** 诊断标签：只描述帧、方法类别与白名单结论，不包含 URL。 */
     fun navLabel(url: String?, mainFrame: Boolean, method: String): String {
         val decision = if (allowed(url)) "ALLOW" else "BLOCK"

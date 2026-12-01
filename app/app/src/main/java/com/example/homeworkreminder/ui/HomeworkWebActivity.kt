@@ -199,7 +199,10 @@ class HomeworkWebActivity : ComponentActivity() {
                 if (request.isForMainFrame) {
                     if (blocked) signal("NAV_BLOCKED", "此链接不在允许的学习通网页范围内，未打开。")
                     else navigationNotice = null
-                } else if (blocked) debugEvent("SUBFRAME_BLOCKED")
+                } else if (blocked) {
+                    NavDiag.event("SUBFRAME_BLOCKED_${HomeworkPage.blockedRequestLabel(request.url.toString())}")
+                    debugEvent("SUBFRAME_BLOCKED")
+                }
                 return blocked
             }
 
@@ -218,6 +221,7 @@ class HomeworkWebActivity : ComponentActivity() {
             override fun onPageFinished(view: WebView, url: String) {
                 if (browser !== view) return
                 NavDiag.event("PAGE_FINISH")
+                if (!failed) NavDiag.event("PAGE_ROUTE_${HomeworkPage.routeLabel(url)}")
                 // 主框架完成即收起进度条；SPA 改写历史时 url 可能与 view.url 不同。
                 loading = false
             }

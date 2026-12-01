@@ -4,6 +4,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HomeworkPageTest {
+    @Test fun diagnosticsReportOnlyFixedCategories() {
+        val origin = "https://mooc1.chaoxing.com"
+        assertEquals("LEGACY_DETAIL", HomeworkPage.routeLabel("$origin/mooc-ans/android/mtaskmsgspecial?secret=fixture"))
+        assertEquals("PHONE_DETAIL", HomeworkPage.routeLabel("$origin/mooc-ans/work/phone/task-work?secret=fixture"))
+        assertEquals("PHONE_ANSWER", HomeworkPage.routeLabel("$origin/mooc-ans/work/phone/doHomeWork?secret=fixture"))
+        assertEquals("OTHER", HomeworkPage.routeLabel("https://example.org/mooc-ans/work/phone/task-work"))
+        val bridge = "jsbridge://fixture/private?secret=fixture"
+        assertEquals("BRIDGE_CANDIDATE", HomeworkPage.blockedRequestLabel(bridge))
+        assertFalse(HomeworkPage.allowed(bridge))
+        assertEquals("HOST", HomeworkPage.blockedRequestLabel("https://example.org/fixture"))
+        assertEquals("OTHER_SCHEME", HomeworkPage.blockedRequestLabel("custom://fixture"))
+    }
     @org.junit.Test fun acceptsExactMobileDetailRouteWithoutRewritingQuery() {
         val url = "https://mooc1.chaoxing.com/mooc-ans/work/phone/task-work?sig=fixture%2f%2B&taskrefId=f1&z=2"
         assertTrue(HomeworkPage.detailTarget(url) == url)
