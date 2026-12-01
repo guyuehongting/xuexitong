@@ -7,6 +7,14 @@ package com.example.homeworkreminder
 internal object DetailRecovery {
     enum class Action { OPEN, SYNC, LOGIN, BUSY }
 
+    // Completion can remove the task from the pending list without ending its open session.
+    fun stillCurrent(
+        signedIn: Boolean, openedAccount: String, activeAccount: String?,
+        liveAccount: String?, openedTarget: String, listedTarget: String?,
+    ): Boolean = signedIn && openedAccount == activeAccount && openedAccount == liveAccount &&
+        (listedTarget == null || listedTarget == openedTarget)
+
+
     fun action(signedIn: Boolean, hasTarget: Boolean, switchingAccount: Boolean): Action = when {
         !signedIn -> Action.LOGIN
         switchingAccount -> Action.BUSY

@@ -6,6 +6,17 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class DetailRecoveryTest {
+    @Test fun openSessionSurvivesRemovalFromPendingList() {
+        org.junit.Assert.assertTrue(DetailRecovery.stillCurrent(true, "a", "a", "a", "detail", null))
+        org.junit.Assert.assertTrue(DetailRecovery.stillCurrent(true, "a", "a", "a", "detail", "detail"))
+    }
+
+    @Test fun openSessionRejectsAccountOrTargetChange() {
+        org.junit.Assert.assertFalse(DetailRecovery.stillCurrent(false, "a", "a", "a", "detail", null))
+        org.junit.Assert.assertFalse(DetailRecovery.stillCurrent(true, "a", "b", "a", "detail", null))
+        org.junit.Assert.assertFalse(DetailRecovery.stillCurrent(true, "a", "a", "b", "detail", null))
+        org.junit.Assert.assertFalse(DetailRecovery.stillCurrent(true, "a", "a", "a", "detail", "other"))
+    }
 
     @Test fun unauthenticatedTapAsksForLoginEvenWithStaleTarget() {
         assertEquals(Action.LOGIN, DetailRecovery.action(signedIn = false, hasTarget = true, switchingAccount = false))
