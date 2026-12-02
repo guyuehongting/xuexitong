@@ -92,8 +92,9 @@ internal object HtmlParsers {
     }
 
     private fun parseRow(node: org.jsoup.nodes.Element, courseId: String, classId: String, courseName: String, base: String): HomeworkTask {
-        val rawLink = sequenceOf(node.attr("data"), node.selectFirst("a[href]")?.attr("href").orEmpty(), workLiteral(node.attr("onclick")).orEmpty())
-            .map { it.trim() }.firstOrNull { it.isNotEmpty() }
+        val candidates = listOf(node.attr("data")) + node.select("a[href]").map { it.attr("href") } +
+            listOfNotNull(workLiteral(node.attr("onclick")))
+        val rawLink = candidates.map { it.trim() }.firstOrNull { it.isNotEmpty() }
             ?: throw UnrecognizedWorkList(SyncDiagnostic.Reason.Category.LIST_ROWS)
         val link = officialLink(rawLink, base)?.toHttpUrlOrNull()
             ?.takeIf { it.isHttps && it.host in MOOC_HOSTS && it.port == 443 && it.username.isEmpty() && it.password.isEmpty() }
@@ -102,9 +103,18 @@ internal object HtmlParsers {
         if (title.isEmpty()) throw UnrecognizedWorkList(SyncDiagnostic.Reason.Category.LIST_TITLE)
         // 行的状态是第一个非右侧剩余时间的 span；页面若改回 status 编码则优先用编码。
         val action = node.select("span").firstOrNull { !it.hasClass("fr") && it.text().trim().isNotEmpty() }?.text()?.trim().orEmpty()
-        val status = if (node.attr("status").isBlank()) statusFromText(action)
-            else statusFromCode(node.attr("status").toIntOrNull())
-        if (status == TaskStatus.UNKNOWN) throw UnrecognizedWorkList(SyncDiagnostic.Reason.Category.LIST_STATUS)
+        val code = node.attr("status").toIntOrNull()
+        val original = if (node.attr("status").isBlank()) statusFromText(action) else statusFromCode(code)
+        val status = if (original in setOf(TaskStatus.EXPIRED, TaskStatus.UNKNOWN)) {
+            when (com.example.homeworkreminder.data.submitStateOf(code, action)) {
+                com.example.homeworkreminder.data.SubmitState.SUBMITTED -> TaskStatus.SUBMITTED
+                com.example.homeworkreminder.data.SubmitState.NOT_SUBMITTED -> if (original == TaskStatus.EXPIRED) original else TaskStatus.TODO
+                com.example.homeworkreminder.data.SubmitState.UNKNOWN -> original
+            }
+        } else original
+        if (status == TaskStatus.UNKNOWN) {
+            throw UnrecognizedWorkList(SyncDiagnostic.Reason.Category.LIST_STATUS)
+        }
         val id = link.queryParameter("taskrefId") ?: link.queryParameter("workId")
             ?: node.attr("data1").takeIf(String::isNotBlank)
         val remainingText = node.selectFirst("span.fr")?.text()?.trim().orEmpty()
@@ -116,9 +126,13 @@ internal object HtmlParsers {
             status = status.name,
             url = link.toString(),
             publishText = "",
-            deadline = 0,
+            deadline = endField.find(node.text())?.groupValues?.get(1)?.let { parseDateTime(it, null) }
+                ?.atZone(PLATFORM_ZONE)?.toInstant()?.toEpochMilli() ?: 0,
             deadlineText = remainingText,
             remainingMillis = parseRemaining(remainingText),
+            mobileDetailUrl = com.example.homeworkreminder.ui.HomeworkPage.selectMobileDetail(
+                candidates.mapNotNull { officialLink(it.trim(), base) }, courseId, classId, id,
+            ),
         )
     }
 

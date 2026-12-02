@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
@@ -30,25 +31,26 @@ internal fun InAppReminderDialogue(batch: List<HomeworkCache.Entry>, dismiss: ()
                 .clearAndSetSemantics { })
             Surface(
                 modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth().semantics { paneTitle = "作业临期提醒" },
-                shape = CardShape, color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shadowElevation = 4.dp,
+                shape = RoundedCornerShape(8.dp), color = Color(0xFF202B31), contentColor = Color(0xFFF9F7F0),
+                shadowElevation = 8.dp,
             ) {
                 Column(Modifier.clickable(remember { MutableInteractionSource() }, null, onClick = dismiss)
                     .padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("作业助手", Modifier.background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(50))
+                    Text("作业助手", Modifier.background(Color(0xFFB9DDCC), RoundedCornerShape(4.dp))
                         .padding(horizontal = 10.dp, vertical = 4.dp).semantics { heading() },
-                        color = MaterialTheme.colorScheme.onPrimaryContainer, style = MaterialTheme.typography.labelLarge)
+                        color = Color(0xFF20332F), style = MaterialTheme.typography.labelLarge)
                     Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("有 ${batch.size} 项作业即将截止。", style = MaterialTheme.typography.titleMedium)
                         batch.take(2).forEach { task ->
                             Text("${task.courseName} · ${task.title}", maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(cardDeadlineText(task, System.currentTimeMillis()), color = MaterialTheme.colorScheme.tertiary,
+                            Text(cardDeadlineText(task, System.currentTimeMillis()), color = Color(0xFFF6D89D),
                                 style = MaterialTheme.typography.bodySmall)
                         }
                         if (batch.size > 2) Text("另有 ${batch.size - 2} 项", style = MaterialTheme.typography.bodySmall)
                     }
-                    TextButton(onClick = dismiss, modifier = Modifier.align(Alignment.End)) { Text("知道了 ▸") }
+                    TextButton(onClick = dismiss, modifier = Modifier.align(Alignment.End),
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFB9DDCC))) { Text("知道了 ▸") }
                 }
             }
         }

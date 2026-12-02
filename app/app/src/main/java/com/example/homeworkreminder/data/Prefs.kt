@@ -2,12 +2,22 @@ package com.example.homeworkreminder.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.example.homeworkreminder.net.AccountProfile
 
 /** 本机作业摘要。登录会话由 WebView 管理。 */
 class Prefs private constructor(context: Context) {
 
     private val sp: SharedPreferences =
         context.getSharedPreferences("hw_prefs", Context.MODE_PRIVATE)
+
+    private fun submittedMarksKey(owner: String) = "hw_submitted_marks_v1_$owner"
+
+    internal fun submittedMarks(owner: String): List<SubmittedMark> =
+        SubmittedMarkTable.decode(sp.getString(submittedMarksKey(owner), null))
+            ?.takeIf { it.owner == owner }?.marks.orEmpty()
+
+    internal fun saveSubmittedMarks(table: SubmittedMarkTable): Boolean =
+        sp.edit().putString(submittedMarksKey(table.owner), table.encode()).commit()
 
     init {
         // 删除旧回退路径可能留下的字段，不读出或迁移它。
@@ -33,10 +43,134 @@ class Prefs private constructor(context: Context) {
         return false
     }
 
+    @Synchronized
+    internal fun homeworkDotEnabled(): Boolean = sp.getBoolean(KEY_HOMEWORK_DOT, false)
+
+    @Synchronized
+    internal fun setHomeworkDotEnabled(enabled: Boolean): Boolean {
+        val previous = homeworkDotEnabled()
+        if (sp.edit().putBoolean(KEY_HOMEWORK_DOT, enabled).commit()) return true
+        sp.edit().putBoolean(KEY_HOMEWORK_DOT, previous).commit()
+        return false
+    }
+
+    @Synchronized
+    internal fun autoSyncOnLaunch(): Boolean = sp.getBoolean(KEY_AUTO_SYNC_ON_LAUNCH, true)
+
+    @Synchronized
+    internal fun setAutoSyncOnLaunch(enabled: Boolean): Boolean {
+        val previous = autoSyncOnLaunch()
+        if (sp.edit().putBoolean(KEY_AUTO_SYNC_ON_LAUNCH, enabled).commit()) return true
+        sp.edit().putBoolean(KEY_AUTO_SYNC_ON_LAUNCH, previous).commit()
+        return false
+    }
+
+    @Synchronized
+    internal fun clickedHomeworkDots(account: String): Set<String> =
+        HomeworkDot.storedKeys(sp.getStringSet(HomeworkDot.storageKey(account), null).orEmpty())
+
+    @Synchronized
+    internal fun markHomeworkDotsClicked(
+        account: String, clicked: Map<String, Long>, now: Long, stillCurrent: () -> Boolean,
+    ): Boolean {
+        val key = HomeworkDot.storageKey(account)
+        val previous = sp.getStringSet(key, null)?.toSet()
+        if (!stillCurrent()) return false
+        // Recover deadlines for old hash-only records when the matching snapshot still has them.
+        val legacy = previous.orEmpty().filterNot { ':' in it }.toSet()
+        val legacyDeadlines = if (legacy.isEmpty()) emptyMap() else
+            homeworkCache()?.takeIf { it.matches(account) }?.tasks.orEmpty().mapNotNull { task ->
+                val id = task.reminderId ?: return@mapNotNull null
+                val hash = HomeworkDot.clickedKey(account, id, task.deadline)
+                if (hash in legacy) hash to task.deadline else null
+            }.toMap()
+        val updated = HomeworkDot.updateRecords(previous.orEmpty(), clicked, now, legacyDeadlines)
+        if (sp.edit().putStringSet(key, updated).commit() && stillCurrent()) return true
+        sp.edit().putStringSet(key, previous).commit()
+        return false
+    }
+
+    /** 本机保存的账号槽位，按写入顺序返回；无记录或数据损坏时为空列表。 */
+    @Synchronized
+    internal fun accountSlots(): List<AccountSlot> =
+        AccountSlot.decodeSlots(sp.getString(KEY_ACCOUNT_SLOTS, null))
+
+    /** 新增或按 uid 覆盖一条槽位；commit 失败或不满足 stillCurrent 时回滚并返回 false。 */
+    @Synchronized
+    internal fun saveAccountSlot(slot: AccountSlot, stillCurrent: () -> Boolean): Boolean {
+        val previous = sp.getString(KEY_ACCOUNT_SLOTS, null)
+        val existing = AccountSlot.decodeSlots(previous)
+        val index = existing.indexOfFirst { it.uid == slot.uid }
+        val updated = if (index >= 0) existing.toMutableList().also { it[index] = slot } else existing + slot
+        return saveSlots(AccountSlot.encodeSlots(updated), previous, stillCurrent)
+    }
+
+    /** 按 uid 删除一条槽位；uid 不存在时视为已达成目标（幂等成功）。 */
+    @Synchronized
+    internal fun removeAccountSlot(uid: String): Boolean {
+        val previous = sp.getString(KEY_ACCOUNT_SLOTS, null)
+        val existing = AccountSlot.decodeSlots(previous)
+        if (existing.none { it.uid == uid }) return true
+        val updated = existing.filterNot { it.uid == uid }
+        return saveSlots(AccountSlot.encodeSlots(updated), previous) { true }
+    }
+
+    private fun saveSlots(encoded: String, previous: String?, stillCurrent: () -> Boolean): Boolean {
+        if (!stillCurrent()) return false
+        if (sp.edit().putString(KEY_ACCOUNT_SLOTS, encoded).commit() && stillCurrent()) return true
+        sp.edit().putString(KEY_ACCOUNT_SLOTS, previous).commit()
+        return false
+    }
+
+    @Synchronized
+    internal fun clearHomeworkCache(): Boolean {
+        val html = sp.getString(KEY_HTML_HOMEWORK_CACHE, null)
+        val legacy = sp.getString(KEY_HOMEWORK_CACHE, null)
+        if (sp.edit().remove(KEY_HTML_HOMEWORK_CACHE).remove(KEY_HOMEWORK_CACHE).commit()) return true
+        sp.edit().putString(KEY_HTML_HOMEWORK_CACHE, html).putString(KEY_HOMEWORK_CACHE, legacy).commit()
+        return false
+    }
+
+    @Synchronized
+    internal fun clearClickedHomeworkDots(account: String): Boolean {
+        val key = HomeworkDot.storageKey(account)
+        val previous = sp.getStringSet(key, null)?.toSet()
+        if (sp.edit().remove(key).commit()) return true
+        sp.edit().putStringSet(key, previous).commit()
+        return false
+    }
+
+    private fun profileKey(uid: String) = "account_profile_${HomeworkCache.ownerKey(uid)}"
+
+    @Synchronized
+    internal fun cachedAccountProfile(uid: String): AccountProfile? =
+        AccountSlot.decode(sp.getString(profileKey(uid), null))?.let { AccountProfile(it.phone, it.name, it.school) }
+
+    @Synchronized
+    internal fun saveAccountProfile(slot: AccountSlot): Boolean {
+        val key = profileKey(slot.uid)
+        val previous = sp.getString(key, null)
+        if (sp.edit().putString(key, slot.copy(cookies = emptyMap()).encode()).commit()) return true
+        sp.edit().putString(key, previous).commit()
+        return false
+    }
+
+    @Synchronized
+    internal fun clearAccountProfile(uid: String): Boolean {
+        val key = profileKey(uid)
+        val previous = sp.getString(key, null)
+        if (sp.edit().remove(key).commit()) return true
+        sp.edit().putString(key, previous).commit()
+        return false
+    }
+
     companion object {
+        private const val KEY_AUTO_SYNC_ON_LAUNCH = "auto_sync_on_launch"
+        private const val KEY_HOMEWORK_DOT = "homework_dot_enabled"
         private const val LEGACY_COOKIE_KEY = "cookie"
         private const val KEY_HOMEWORK_CACHE = "homework_snapshot"
         private const val KEY_HTML_HOMEWORK_CACHE = "homework_snapshot_html_v1"
+        private const val KEY_ACCOUNT_SLOTS = "account_slots_v1"
 
         @Volatile
         private var instance: Prefs? = null

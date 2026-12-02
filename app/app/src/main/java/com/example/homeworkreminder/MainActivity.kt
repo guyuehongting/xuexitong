@@ -3,6 +3,7 @@ package com.example.homeworkreminder
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.webkit.CookieManager
 import android.webkit.WebSettings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -17,23 +18,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.example.homeworkreminder.ui.ControlShape
-import com.example.homeworkreminder.ui.HomeworkTheme
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -45,7 +30,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
 import com.example.homeworkreminder.data.HomeworkCache
+import com.example.homeworkreminder.data.SubmittedMark
+import com.example.homeworkreminder.data.SubmittedMarks
+import com.example.homeworkreminder.ui.SubmitSuccessSignal
 import com.example.homeworkreminder.data.Prefs
+import com.example.homeworkreminder.data.AccountSlot
+import com.example.homeworkreminder.data.restoreCookies
+import com.example.homeworkreminder.data.snapshotCookies
+import com.example.homeworkreminder.data.accountLabel
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import com.example.homeworkreminder.data.HomeworkDot
+import com.example.homeworkreminder.data.HOMEWORK_DOT_WINDOW_MS
+import com.example.homeworkreminder.ui.HomeworkDotOverlay
+import kotlinx.coroutines.delay
 import com.example.homeworkreminder.net.WorkListResponse
 import com.example.homeworkreminder.net.ChaoxingApi
 import com.example.homeworkreminder.net.HomeworkSync
@@ -62,6 +60,8 @@ import com.example.homeworkreminder.ui.InAppReminderDialogue
 import com.example.homeworkreminder.ui.LoginActivity
 import com.example.homeworkreminder.ui.MineScreen
 import com.example.homeworkreminder.ui.ScheduleScreen
+import com.example.homeworkreminder.ui.SubmitSuccessOverlay
+import com.example.homeworkreminder.ui.shouldAutoSyncOnLaunch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -70,7 +70,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 
+private var autoSyncedOnLaunch = false
+private var expiredLaunchAccount: String? = null
+
 class MainActivity : ComponentActivity() {
+    private var autoSyncOnLaunch by mutableStateOf(true)
     @Volatile private var account: String? = null
     private var signedIn by mutableStateOf(false)
     private var loginExpired by mutableStateOf(false)
@@ -85,7 +89,7 @@ class MainActivity : ComponentActivity() {
     private var syncJob: Job? = null
     private var syncDiagnostic by mutableStateOf<String?>(null)
     private var cacheAccountUnconfirmed by mutableStateOf(false)
-    private var clearingReminderAccount = false
+    private var clearingReminderAccount by mutableStateOf(false)
     private var reminderRefresh: Job? = null
     private var reminderError by mutableStateOf<String?>(null)
     private var scheduleEditing by mutableStateOf(false)
@@ -95,6 +99,8 @@ class MainActivity : ComponentActivity() {
     private var reminderTarget by mutableStateOf<String?>(null)
     private var resumed by mutableStateOf(false)
     private var suppressInApp by mutableStateOf(false)
+    private var homeworkDotEnabled by mutableStateOf(false)
+    private var homeworkDotRevision by mutableStateOf(0)
     private var inAppShown = false
     private var inAppBatch by mutableStateOf<List<HomeworkCache.Entry>>(emptyList())
     private val openLogin = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -117,31 +123,81 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefs = Prefs.get(this)
+        autoSyncOnLaunch = prefs.autoSyncOnLaunch()
+        homeworkDotEnabled = prefs.homeworkDotEnabled()
         reminders = ReminderRuntime.get(this)
         receiveReminder(intent)
-        homeworkSync = HomeworkSync(prefs::homeworkCache) { cache, stillCurrent ->
+        homeworkSync = HomeworkSync(
+            prefs::homeworkCache, { SubmittedMarks(prefs, it).all() },
+            { owner, ids -> SubmittedMarks(prefs, owner).removeAll(ids) },
+        ) { cache, stillCurrent ->
             savingHomework = true
             syncProgress = "正在保存完整结果"
             withContext(Dispatchers.IO) { prefs.saveHtmlHomeworkCache(cache, stillCurrent) }
         }
         account = currentAccount()
         signedIn = account != null
-        snapshot = homeworkSync.restore(account)
+        homeworkSync.restoreWithDetails(account).let { (restored, restoredDetails) ->
+            snapshot = restored
+            details = restoredDetails
+        }
         showingCache = snapshot != null
         cacheAccountUnconfirmed = account == null && snapshot != null
+        if (shouldAutoSyncOnLaunch(
+                enabled = autoSyncOnLaunch,
+                signedIn = signedIn,
+                loginExpired = loginExpired || (account != null && account == expiredLaunchAccount),
+                syncing = syncing,
+                accountBusy = clearingReminderAccount,
+                scheduleEditing = scheduleEditing,
+                alreadySynced = autoSyncedOnLaunch,
+            )) {
+            autoSyncedOnLaunch = true
+            syncHomework()
+        }
         setContent {
-            HomeworkTheme {
+            MaterialTheme(colorScheme = androidx.compose.material3.lightColorScheme(
+                primary = androidx.compose.ui.graphics.Color(0xFF1E6FE8),
+                primaryContainer = androidx.compose.ui.graphics.Color(0xFFDDEBFF),
+                onPrimaryContainer = androidx.compose.ui.graphics.Color(0xFF123D78),
+                tertiary = androidx.compose.ui.graphics.Color(0xFFB45309),
+                tertiaryContainer = androidx.compose.ui.graphics.Color(0xFFFDF0DC),
+                onTertiaryContainer = androidx.compose.ui.graphics.Color(0xFF4A2603),
+                secondaryContainer = androidx.compose.ui.graphics.Color(0xFFE6EEF9),
+                onSecondaryContainer = androidx.compose.ui.graphics.Color(0xFF1B3A5F),
+                errorContainer = androidx.compose.ui.graphics.Color(0xFFFBE9E7),
+                onErrorContainer = androidx.compose.ui.graphics.Color(0xFF601410),
+                surface = androidx.compose.ui.graphics.Color(0xFFF8FAFE),
+                surfaceContainer = androidx.compose.ui.graphics.Color(0xFFEEF3FA),
+            )) {
                 InAppReminderHost()
                 Surface(Modifier.fillMaxSize()) {
-                    AppRoot(reminderTarget, scheduleEditing, { scheduleEditing = it }, reminderControls = { ReminderControls(reminders, reminderError) }, mine = { modifier ->
-                        MineScreen(reminders, reminderError, modifier)
+                    AppRoot(reminderTarget, scheduleEditing, { scheduleEditing = it }, dot = { openList ->
+                        HomeworkDotHost(openList)
+                    }, overlay = {
+                        SubmitSuccessOverlay(resumed)
+                    }, mine = { modifier ->
+                        MineScreen(
+                            reminders, reminderError, modifier, signedIn, loginExpired, ::login,
+                            accountUid = account, accountBusy = syncing || clearingReminderAccount,
+                            onAddAccount = ::addAccount, onSwitchAccount = ::switchAccount,
+                            onLogout = { done -> logout(); done() }, homeworkDotEnabled = homeworkDotEnabled,
+                            onHomeworkDotEnabledChange = { enabled ->
+                                if (prefs.setHomeworkDotEnabled(enabled)) homeworkDotEnabled = enabled
+                                else toast("未能保存小浮点设置，请重试。")
+                            },
+                            autoSyncOnLaunch = autoSyncOnLaunch,
+                            onAutoSyncOnLaunchChange = { enabled ->
+                                if (prefs.setAutoSyncOnLaunch(enabled)) autoSyncOnLaunch = enabled
+                                else toast("未能保存自动刷新设置，请重试。")
+                            },
+                        )
                     }, schedule = { modifier, onImmersive ->
                         ScheduleScreen(loginExpired, ::login, modifier, onEditingChange = onImmersive)
                     }) { modifier ->
                         HomeworkScreen(
                             snapshot, showingCache, signedIn, syncing, error, ::login, ::syncHomework, modifier,
-                            onOpenWeb = { startActivity(Intent(this@MainActivity, HomeworkWebActivity::class.java)) },
-                            detailIds = details?.answersFor(snapshot)?.keys.orEmpty(),
+                            detailIds = details?.targetsFor(snapshot)?.keys.orEmpty(),
                             onOpenDetail = ::openHomeworkDetail,
                             detailPendingId = detailRequest,
                             syncProgress = syncProgress,
@@ -152,6 +208,7 @@ class MainActivity : ComponentActivity() {
                             cacheAccountUnconfirmed = cacheAccountUnconfirmed,
                             reminderTarget = reminderTarget,
                             onReminderTargetShown = { reminderTarget = null },
+                            reminderControls = { ReminderControls(reminders, reminderError) },
                         )
                     }
                 }
@@ -168,6 +225,23 @@ class MainActivity : ComponentActivity() {
             syncDiagnostic = null
         }
         refreshReminders()
+        SubmitSuccessSignal.consume()?.let { (owner, ids) ->
+            val id = HomeworkCache.reminderKey(owner, "WORK|${ids.courseId}|${ids.classId}|${ids.workId}")
+            val entry = snapshot?.takeIf { owner == live && owner == account && it.matches(owner) }
+                ?.tasks?.firstOrNull { it.reminderId == id ||
+                    (it.courseId == ids.courseId && it.classId == ids.classId && it.workId == ids.workId) }
+            val entryId = entry?.reminderId
+            if (entry == null || entryId == null) {
+                NavDiag.event("SUBMITTED_MARK_MISSING")
+            } else if (SubmittedMarks(Prefs.get(this), owner).put(SubmittedMark(
+                    entryId, entry.title, entry.courseName, entry.deadline, entry.deadlineText, System.currentTimeMillis(),
+                    ids.courseId, ids.classId, ids.workId,
+                    details?.targetsFor(snapshot)?.get(entryId).orEmpty(),
+                    details?.answerFor(snapshot, entryId).orEmpty(),
+                ))) {
+                syncHomework()
+            } else NavDiag.event("SUBMITTED_MARK_WRITE_FAILED")
+        }
         resumed = true
     }
 
@@ -207,28 +281,82 @@ class MainActivity : ComponentActivity() {
         if (ready && inAppBatch.isNotEmpty()) InAppReminderDialogue(inAppBatch) { inAppBatch = emptyList() }
     }
 
+    @Composable
+    private fun HomeworkDotHost(openList: () -> Unit) {
+        val prefs = Prefs.get(this)
+        val owner = account
+        val cache = snapshot
+        val liveDetails = details
+        val ready = homeworkDotEnabled && resumed && signedIn && !loginExpired && !clearingReminderAccount
+        val revision = homeworkDotRevision
+        var now by androidx.compose.runtime.remember { mutableStateOf(System.currentTimeMillis()) }
+        LaunchedEffect(ready, cache) {
+            while (ready && cache != null) {
+                val time = System.currentTimeMillis()
+                now = time
+                val transition = cache.tasks.asSequence()
+                    .map { HomeworkDot.effectiveDeadline(it, cache.syncedAtMillis) }.filter { it > time }
+                    .map { if (it > time + HOMEWORK_DOT_WINDOW_MS) it - HOMEWORK_DOT_WINDOW_MS else it }
+                    .minOrNull()
+                delay(transition?.let { (it - time).coerceIn(1L, 60_000L) } ?: 60_000L)
+            }
+        }
+        fun select(time: Long): HomeworkDot.Batch {
+            if (!ready || owner == null || cache == null) return HomeworkDot.Batch(emptyList())
+            val targets = liveDetails?.targetsFor(cache).orEmpty()
+            return HomeworkDot.select(owner, cache, time, prefs.clickedHomeworkDots(owner)) { task ->
+                targets[task.reminderId] ?: HomeworkDot.cachedTarget(task)
+            }
+        }
+        val batch = androidx.compose.runtime.remember(ready, owner, cache, liveDetails, now, revision) { select(now) }
+        HomeworkDotOverlay(batch, Modifier.fillMaxSize()) {
+            if (owner == null || cache == null) return@HomeworkDotOverlay
+            fun current() = signedIn && !loginExpired && homeworkDotEnabled && !clearingReminderAccount &&
+                snapshot === cache && account == owner && currentAccount() == owner
+            if (!resumed || !current()) return@HomeworkDotOverlay
+            val clickTime = System.currentTimeMillis()
+            val clicked = select(clickTime)
+            if (clicked != batch) {
+                now = System.currentTimeMillis()
+                return@HomeworkDotOverlay
+            }
+            val keys = clicked.hits.associate { it.clickedKey to it.deadline }
+            if (keys.isEmpty()) return@HomeworkDotOverlay
+            if (!prefs.markHomeworkDotsClicked(owner, keys, clickTime, ::current)) {
+                toast("未能保存小浮点记录，请重试。")
+                return@HomeworkDotOverlay
+            }
+            homeworkDotRevision++
+            if (clicked.opensList) openList()
+            else clicked.detailUrl?.let { HomeworkWebActivity.openDetail(this, it, null, ::current) }
+        }
+    }
+
     private fun openHomeworkDetail(id: String) {
         val live = currentAccount()
         val activeAccount = account
         if (activeAccount != null && live != activeAccount) {
             adoptAccount(live)
-            toast("登录状态已变更，请重新打开答题页。")
+            toast("登录状态已变更，请重新打开详情。")
             return
         }
-        val target = details?.answersFor(snapshot)?.get(id)
-        when (DetailRecovery.action(signedIn && activeAccount != null, target != null, clearingReminderAccount)) {
+        val target = details?.targetsFor(snapshot)?.get(id)
+        val status = snapshot?.tasks?.firstOrNull { it.reminderId == id }?.status.orEmpty()
+        when (DetailRecovery.action(signedIn && activeAccount != null, target != null, clearingReminderAccount,
+            canSync = DetailRecovery.canSync(status))) {
+            DetailRecovery.Action.MISSING_LINK -> toast("这份作业缺少详情链接")
             DetailRecovery.Action.OPEN -> if (activeAccount != null && target != null) launchDetail(id, target, activeAccount)
-            DetailRecovery.Action.LOGIN -> toast("请先登录学习通，再打开作业答题页。")
-            DetailRecovery.Action.BUSY -> toast("正在切换账号，请稍后再打开答题页。")
+            DetailRecovery.Action.LOGIN -> toast("请先登录学习通，再打开作业详情。")
+            DetailRecovery.Action.BUSY -> toast("正在切换账号，请稍后再打开详情。")
             DetailRecovery.Action.SYNC -> {
                 if (activeAccount == null) return
                 // 冷启动只有缓存列表时没有详情链接：复用已授权同步按稳定 ID 找回，链接只留在内存。
                 detailRequest = id
                 detailRequestAccount = activeAccount
                 if (syncing) {
-                    toast("正在同步，请完成后再次点按作业卡片。")
+                    toast("正在同步，完成后会打开这份作业的详情。")
                 } else {
-                    toast("正在同步以获取答题入口…")
+                    toast("正在同步以获取详情…")
                     syncHomework()
                 }
             }
@@ -236,10 +364,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchDetail(id: String, target: String, activeAccount: String) {
-        HomeworkWebActivity.openAnswer(this, target) {
-            signedIn && account == activeAccount && currentAccount() == activeAccount &&
-                details?.answersFor(snapshot)?.get(id) == target
+        val answer = details?.answerFor(snapshot, id)
+        val submitted = snapshot?.tasks?.any { it.reminderId == id && !DetailRecovery.canSync(it.status) } == true
+        val current = {
+            DetailRecovery.stillCurrent(
+                signedIn, activeAccount, account, currentAccount(), target,
+                details?.targetsFor(snapshot)?.get(id),
+            )
         }
+        if (submitted) HomeworkWebActivity.openSubmittedDetail(this, target, answer, current)
+        else HomeworkWebActivity.openDetail(this, target, answer, current)
     }
 
     private fun toast(message: String) {
@@ -254,7 +388,10 @@ class MainActivity : ComponentActivity() {
         account = live
         signedIn = live != null
         loginExpired = false
-        snapshot = homeworkSync.restore(live)
+        homeworkSync.restoreWithDetails(live).let { (restored, restoredDetails) ->
+            snapshot = restored
+            details = restoredDetails
+        }
         showingCache = snapshot != null
         cacheAccountUnconfirmed = live == null && snapshot != null
     }
@@ -283,6 +420,109 @@ class MainActivity : ComponentActivity() {
                 reminderError = null
             } catch (_: IOException) {
                 reminderError = "未能重排截止提醒。请减少提醒档位，或重新打开应用重试。"
+            }
+        }
+    }
+
+    private suspend fun clearSessionCookies() {
+        val manager = CookieManager.getInstance()
+        suspendCancellableCoroutine<Unit> { continuation ->
+            manager.removeAllCookies { if (continuation.isActive) continuation.resume(Unit) }
+        }
+        withContext(Dispatchers.IO) { manager.flush() }
+    }
+
+    private fun addAccount(done: () -> Unit) {
+        if (syncing || clearingReminderAccount) return
+        clearingReminderAccount = true
+        lifecycleScope.launch {
+            try {
+                clearSessionCookies()
+            } catch (_: RuntimeException) {
+                toast("未能清除当前会话，请重试。")
+                return@launch
+            } finally {
+                clearingReminderAccount = false
+            }
+            adoptAccount(null)
+            snapshot = null
+            showingCache = false
+            cacheAccountUnconfirmed = false
+            login()
+            done()
+        }
+    }
+
+    private fun switchAccount(target: AccountSlot, done: () -> Unit) {
+        if (syncing || clearingReminderAccount || target.uid == account) return
+        clearingReminderAccount = true
+        lifecycleScope.launch {
+            try {
+                val previous = snapshotCookies()
+                val owner = account
+                if (!restoreCookies(target.cookies) || currentAccount() != target.uid) {
+                    val restored = restoreCookies(previous) && currentAccount() == owner
+                    toast("切换失败，该账号可能需要重新登录")
+                    if (!restored) {
+                        clearSessionCookies()
+                        signedIn = false
+                        loginExpired = owner != null
+                    }
+                    return@launch
+                }
+                adoptAccount(target.uid)
+                error = null
+                syncDiagnostic = null
+                toast("已切换到『${accountLabel(target.phone, target.name, target.uid)}』")
+                done()
+            } catch (_: RuntimeException) {
+                toast("切换失败，该账号可能需要重新登录")
+            } finally {
+                clearingReminderAccount = false
+                refreshReminders()
+            }
+        }
+    }
+
+    private fun logout() {
+        if (syncing || clearingReminderAccount) return
+        val uid = account
+        clearingReminderAccount = true
+        lifecycleScope.launch {
+            try {
+                clearSessionCookies()
+                reminderRefresh?.cancelAndJoin()
+                val cleaned = withContext(Dispatchers.IO) {
+                    val prefs = Prefs.get(this@MainActivity)
+                    val slot = uid == null || prefs.removeAccountSlot(uid)
+                    val cache = prefs.clearHomeworkCache()
+                    val dots = uid == null || prefs.clearClickedHomeworkDots(uid)
+                    val profile = uid == null || prefs.clearAccountProfile(uid)
+                    slot && cache && dots && profile
+                }
+                try {
+                    withContext(Dispatchers.IO) { reminders.clearAccount() }
+                    reminderError = null
+                } catch (_: IOException) {
+                    reminderError = "未能清理旧账号的提醒设置。"
+                }
+                account = null
+                signedIn = false
+                loginExpired = false
+                snapshot = null
+                showingCache = false
+                details = null
+                detailRequest = null
+                detailRequestAccount = null
+                cacheAccountUnconfirmed = false
+                syncDiagnostic = null
+                error = null
+                inAppBatch = emptyList()
+                if (!cleaned || reminderError != null) toast("已退出登录，但部分本机记录未能清除。")
+            } catch (_: RuntimeException) {
+                toast("未能完成退出登录，请重试。")
+            } finally {
+                clearingReminderAccount = false
             }
         }
     }
@@ -355,9 +595,9 @@ class MainActivity : ComponentActivity() {
                         if (request != null) {
                             detailRequest = null
                             detailRequestAccount = null
-                            val target = DetailRecovery.resolve(request, requestAccount, account, result.details.answersFor(result.cache))
-                            if (target != null) toast("答题入口已更新，请再次点按作业卡片。")
-                            else toast("未找到这份作业的答题入口，请重新同步或在学习通查看。")
+                            val target = DetailRecovery.resolve(request, requestAccount, account, result.details.targetsFor(result.cache))
+                            if (target != null) launchDetail(request, target, activeAccount)
+                            else toast("同步完成，但没有找到这份作业的详情入口；它可能已提交或已移除，可在学习通网页中查看。")
                         }
                     }
                     is HomeworkSync.Result.Partial -> error = result.diagnostic.userMessage()
@@ -366,6 +606,7 @@ class MainActivity : ComponentActivity() {
                             details = null
                             signedIn = false
                             loginExpired = true
+                            expiredLaunchAccount = activeAccount
                             cacheAccountUnconfirmed = snapshot != null
                             "登录已失效，请重新登录学习通。"
                         }
@@ -384,8 +625,8 @@ class MainActivity : ComponentActivity() {
                     detailRequest = null
                     detailRequestAccount = null
                     toast(if (result == HomeworkSync.Result.Failure.LOGIN_EXPIRED)
-                        "登录已失效，请重新登录后再打开答题页。"
-                    else "未能获取答题入口，请重试或在学习通网页中查看。")
+                        "登录已失效，请重新登录后再打开详情。"
+                    else "未能获取详情，请重试或在学习通网页中查看。")
                 }
             } catch (cancelled: CancellationException) {
                 val live = currentAccount()
@@ -395,7 +636,7 @@ class MainActivity : ComponentActivity() {
                 if (detailRequest != null) {
                     detailRequest = null
                     detailRequestAccount = null
-                    toast("已取消同步，未打开答题页。")
+                    toast("已取消同步，未打开详情。")
                 }
                 throw cancelled
             } finally {
@@ -412,7 +653,8 @@ private fun AppRoot(
     reminderTarget: String?,
     immersive: Boolean,
     onImmersiveChange: (Boolean) -> Unit,
-    reminderControls: @Composable () -> Unit,
+    dot: @Composable (() -> Unit) -> Unit,
+    overlay: @Composable () -> Unit,
     mine: @Composable (Modifier) -> Unit,
     schedule: @Composable (Modifier, (Boolean) -> Unit) -> Unit,
     homework: @Composable (Modifier) -> Unit,
@@ -429,28 +671,10 @@ private fun AppRoot(
     Scaffold(
         modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
         topBar = {
-            if (!immersive) Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("作业提醒", Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    reminderControls()
-                }
-                Row(Modifier.fillMaxWidth().padding(bottom = 8.dp).selectableGroup()) {
-                    listOf("作业", "课表", "我的").forEachIndexed { index, title ->
-                        val selected = tab == index
-                        val colors = MaterialTheme.colorScheme
-                        val surface = if (isSystemInDarkTheme()) colors.surfaceContainerHigh else colors.surfaceContainerLow
-                        Tab(
-                            selected = selected,
-                            onClick = { tab = index },
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).clip(ControlShape)
-                                .background(if (selected) surface else Color.Transparent)
-                                .then(if (selected) Modifier.border(BorderStroke(1.dp, colors.primary.copy(alpha = 0.6f)), ControlShape) else Modifier),
-                            selectedContentColor = colors.onPrimaryContainer,
-                            unselectedContentColor = colors.onSurfaceVariant,
-                            text = { Text(title, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal) },
-                        )
-                    }
-                }
+            if (!immersive) TabRow(selectedTabIndex = tab) {
+                Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("作业") })
+                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("课表") })
+                Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("我的") })
             }
         },
     ) { insets ->
@@ -461,6 +685,11 @@ private fun AppRoot(
                 2 -> mine(Modifier.fillMaxSize())
                 else -> homework(Modifier.fillMaxSize())
             }
+            dot {
+                onImmersiveChange(false)
+                tab = 0
+            }
+            overlay()
         }
     }
 }

@@ -1,6 +1,11 @@
 package com.example.homeworkreminder.net
 
 import com.example.homeworkreminder.data.HomeworkCache
+import com.example.homeworkreminder.data.SubmittedMark
+import com.example.homeworkreminder.ui.CLOSED_GRACE_MILLIS
+import com.example.homeworkreminder.ui.EXPIRED_UNSUBMITTED
+import com.example.homeworkreminder.ui.HALF_YEAR_MILLIS
+import com.example.homeworkreminder.ui.homeworkSectionOf
 import com.example.homeworkreminder.ui.HomeworkPage
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -9,6 +14,8 @@ import kotlin.coroutines.coroutineContext
 
 internal class HomeworkSync(
     private val load: () -> HomeworkCache?,
+    private val marks: ((String) -> List<SubmittedMark>)? = null,
+    private val removeMarks: (String, Set<String>) -> Boolean = { _, _ -> true },
     private val save: suspend (HomeworkCache, () -> Boolean) -> Boolean,
 ) {
     sealed interface Result {
@@ -18,7 +25,39 @@ internal class HomeworkSync(
     }
 
     // With no WebView session (for example after an offline cold start), show the last local list.
-    fun restore(account: String?): HomeworkCache? = load()?.takeIf { account == null || it.matches(account) }
+    fun restore(account: String?): HomeworkCache? = restoreWithDetails(account).first
+
+    fun restoreWithDetails(account: String?): Pair<HomeworkCache?, HomeworkDetails?> {
+        val cache = load()?.takeIf { account == null || it.matches(account) } ?: return null to null
+        if (account == null || marks == null) return cache to null
+        val submitted = marks.invoke(account)
+        val restored = mergeMarks(cache, submitted, System.currentTimeMillis(), restoring = true)
+        return restored to HomeworkDetails.from(account, restored, submitted = submitted)
+    }
+
+    private fun SubmittedMark.outOfRetention(now: Long): Boolean =
+        now - (deadline.takeIf { it > 0 } ?: submittedAt) > HALF_YEAR_MILLIS
+
+    private fun mergeMarks(
+        cache: HomeworkCache, submitted: List<SubmittedMark>, now: Long, restoring: Boolean = false,
+        previous: HomeworkCache? = null,
+    ): HomeworkCache {
+        val ids = submitted.mapTo(mutableSetOf()) { it.reminderId }
+        val seen = ids.toMutableSet()
+        val pending = (cache.tasks + previous?.tasks.orEmpty()).filter {
+            val eligible = it.status == "TODO" || it.status == EXPIRED_UNSUBMITTED ||
+                (restoring && it.status == "EXPIRED" && it.deadline > 0 && now - it.deadline <= CLOSED_GRACE_MILLIS)
+            eligible && (it.reminderId == null || seen.add(it.reminderId))
+        }
+        val local = submitted.mapNotNull { mark ->
+            val expired = mark.deadline > 0 && mark.deadline < now
+            if (mark.outOfRetention(now)) return@mapNotNull null
+            HomeworkCache.Entry(mark.title, mark.courseName, mark.deadline, mark.deadlineText,
+                reminderId = mark.reminderId, courseId = mark.courseId, classId = mark.classId, workId = mark.workId,
+                status = if (expired) "EXPIRED" else "SUBMITTED")
+        }
+        return cache.copy(tasks = (pending + local).filter { homeworkSectionOf(it.status, it.deadline, now) != null })
+    }
 
     suspend fun refresh(
         account: String,
@@ -52,42 +91,71 @@ internal class HomeworkSync(
         }
         context.ensureActive()
         if (!stillCurrent()) return Result.Failure.SESSION_CHANGED
-        val updated = HomeworkCache.from(account, snapshot)
+        val previous = load()?.takeIf { it.matches(account) }
+        val previousById = previous?.tasks.orEmpty().associateBy { it.reminderId }
+        val fresh = HomeworkCache.from(account, snapshot).let { cache ->
+            cache.copy(tasks = cache.tasks.map { entry ->
+                if (entry.status != "EXPIRED") entry else {
+                    val old = previousById[entry.reminderId]?.takeIf {
+                        it.status == "TODO" || it.status == EXPIRED_UNSUBMITTED }
+                    entry.copy(status = EXPIRED_UNSUBMITTED,
+                        deadline = entry.deadline.takeIf { it > 0 } ?: old?.deadline ?: 0)
+                }
+            })
+        }
+        val now = fresh.syncedAtMillis ?: System.currentTimeMillis()
+        val submitted = marks?.invoke(account).orEmpty()
+        val updated = mergeMarks(fresh, submitted, now, previous = previous)
         val saved = save(updated) { context.isActive && stillCurrent() }
+        if (saved && stillCurrent()) {
+            val stale = submitted.filter { it.outOfRetention(now) }.mapTo(mutableSetOf()) { it.reminderId }
+            if (stale.isNotEmpty() && !removeMarks(account, stale)) return Result.Failure.STORAGE
+        }
         context.ensureActive()
         if (!stillCurrent()) return Result.Failure.SESSION_CHANGED
-        return if (saved) Result.Success(updated, HomeworkDetails.from(account, updated, snapshot)) else Result.Failure.STORAGE
+        return if (saved) Result.Success(updated, HomeworkDetails.from(account, updated, snapshot, submitted)) else Result.Failure.STORAGE
     }
 }
 
 internal class HomeworkDetails private constructor(
     private val cache: HomeworkCache,
     private val targets: Map<String, String>,
-    private val answers: Map<String, String>,
+    private val answers: Map<String, String> = emptyMap(),
 ) {
+    fun answerFor(displayed: HomeworkCache?, id: String): String? =
+        if (displayed === cache) answers[id] else null
+
     fun targetsFor(displayed: HomeworkCache?): Map<String, String> =
         if (displayed === cache) targets else emptyMap()
 
-    fun answersFor(displayed: HomeworkCache?): Map<String, String> =
-        if (displayed === cache) answers else emptyMap()
-
-    /** 当前作业在内存中的答题页地址（站点自己给出）；随同一快照失效。 */
-    fun answerFor(displayed: HomeworkCache?, id: String): String? =
-        answersFor(displayed)[id]
-
     companion object {
-        fun from(account: String, cache: HomeworkCache, snapshot: ChaoxingApi.Snapshot): HomeworkDetails {
-            if (!cache.matches(account)) return HomeworkDetails(cache, emptyMap(), emptyMap())
+        fun from(
+            account: String, cache: HomeworkCache, snapshot: ChaoxingApi.Snapshot? = null,
+            submitted: List<SubmittedMark> = emptyList(),
+        ): HomeworkDetails {
+            if (!cache.matches(account)) return HomeworkDetails(cache, emptyMap())
             val ids = cache.tasks.mapNotNull { it.reminderId }.toSet()
-            val live = snapshot.tasks.mapNotNull { task ->
+            val live = snapshot?.tasks.orEmpty().mapNotNull { task ->
                 val id = HomeworkCache.reminderKey(account, task.key)
-                val target = HomeworkPage.detailTarget(task.url)
-                if (id in ids && target != null) Triple(id, target, task.answerUrl) else null
+                val target = HomeworkPage.mobileDetail(task.mobileDetailUrl)
+                if (id in ids && target != null) id to target else null
             }
-            val targets = live.associate { (id, target, _) -> id to target }
-            val answers = live.mapNotNull { (id, _, answer) ->
-                answer.takeIf(HomeworkPage::isAnswerPage)?.let { id to it }
-            }.toMap()
+            val targets = live.toMap().toMutableMap()
+            val answers = snapshot?.tasks.orEmpty().mapNotNull { task ->
+                val id = HomeworkCache.reminderKey(account, task.key)
+                HomeworkPage.verifiedPhoneAnswer(targets[id], task.answerUrl)?.let { id to it }
+            }.toMap().toMutableMap()
+            cache.tasks.filter { it.status == "EXPIRED" || it.status == "TODO" }.forEach { entry ->
+                val id = entry.reminderId ?: return@forEach
+                HomeworkPage.detailUrl(entry.courseId, entry.classId, entry.workId)?.let { targets.putIfAbsent(id, it) }
+            }
+            submitted.filter { it.reminderId in ids }.forEach { mark ->
+                val target = HomeworkPage.mobileDetail(mark.detailUrl)
+                    ?: HomeworkPage.detailUrl(mark.courseId, mark.classId, mark.workId)
+                    ?: targets[mark.reminderId] ?: return@forEach
+                targets[mark.reminderId] = target
+                HomeworkPage.verifiedPhoneAnswer(target, mark.answerUrl)?.let { answers[mark.reminderId] = it }
+            }
             return HomeworkDetails(cache, targets, answers)
         }
     }

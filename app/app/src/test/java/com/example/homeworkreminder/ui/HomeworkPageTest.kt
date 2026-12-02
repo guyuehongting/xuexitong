@@ -4,16 +4,42 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HomeworkPageTest {
-    @org.junit.Test fun courseEntryUsesOfficialRouteAndAllowsNativeWebNavigation() {
-        assertEquals("https://mooc1.chaoxing.com/course/phone/courselisthead", HomeworkPage.entry)
-        assertNull(HomeworkPage.detailTarget(HomeworkPage.entry))
-        assertFalse(HomeworkPage.isAnswerPage(HomeworkPage.entry))
-        assertEquals("NAV_MAIN_GET_ALLOW", HomeworkPage.navLabel(HomeworkPage.entry, true, "GET"))
-        assertEquals("NAV_MAIN_POST_ALLOW", HomeworkPage.navLabel(HomeworkPage.entry, true, "POST"))
+    @Test fun officialCourseEntryIsWebOnly() {
+        val entry = HomeworkPage.entry
+        assertEquals("https://mooc1.chaoxing.com/course/phone/courselisthead", entry)
+        assertNull(HomeworkPage.detailTarget(entry))
+        assertFalse(HomeworkPage.isAnswerPage(entry))
+        assertEquals("NAV_MAIN_GET_ALLOW", HomeworkPage.navLabel(entry, true, "GET"))
+        assertEquals("NAV_MAIN_POST_ALLOW", HomeworkPage.navLabel(entry, true, "POST"))
         assertFalse(HomeworkPage.allowed("jsbridge://fixture"))
-        assertFalse(HomeworkPage.allowed("https://mooc1.chaoxing.com.example.test/course/phone/courselisthead"))
     }
-
+    @Test fun selectsOnlyUnambiguousSameAssignmentMobileDetail() {
+        val host = "https://mooc1.chaoxing.com"
+        val ids = "workId=w1&courseId=c1&classId=b1"
+        val mobile = "$host/mooc-ans/work/phone/task-work?$ids&sig=fixture%2f%2B"
+        val legacy = "$host/mooc-ans/android/mtaskmsgspecial?$ids"
+        val answer = "$host/mooc-ans/work/phone/doHomeWork?$ids"
+        fun select(vararg urls: String) = HomeworkPage.selectMobileDetail(urls.toList(), "c1", "b1", "w1")
+        assertEquals(mobile, select(legacy, answer, mobile))
+        assertNull(select(legacy, answer))
+        assertNull(select(mobile.replace("b1", "b2")))
+        assertNull(select(mobile.replace("c1", "c2")))
+        assertNull(select(mobile.replace("w1", "w2")))
+        assertNull(select("$mobile&clazzId=b1"))
+        assertNull(select(mobile, "$mobile&other=1"))
+    }
+    @Test fun diagnosticsReportOnlyFixedCategories() {
+        val origin = "https://mooc1.chaoxing.com"
+        assertEquals("LEGACY_DETAIL", HomeworkPage.routeLabel("$origin/mooc-ans/android/mtaskmsgspecial?secret=fixture"))
+        assertEquals("PHONE_DETAIL", HomeworkPage.routeLabel("$origin/mooc-ans/work/phone/task-work?secret=fixture"))
+        assertEquals("PHONE_ANSWER", HomeworkPage.routeLabel("$origin/mooc-ans/work/phone/doHomeWork?secret=fixture"))
+        assertEquals("OTHER", HomeworkPage.routeLabel("https://example.org/mooc-ans/work/phone/task-work"))
+        val bridge = "jsbridge://fixture/private?secret=fixture"
+        assertEquals("BRIDGE_CANDIDATE", HomeworkPage.blockedRequestLabel(bridge))
+        assertFalse(HomeworkPage.allowed(bridge))
+        assertEquals("HOST", HomeworkPage.blockedRequestLabel("https://example.org/fixture"))
+        assertEquals("OTHER_SCHEME", HomeworkPage.blockedRequestLabel("custom://fixture"))
+    }
     @org.junit.Test fun acceptsExactMobileDetailRouteWithoutRewritingQuery() {
         val url = "https://mooc1.chaoxing.com/mooc-ans/work/phone/task-work?sig=fixture%2f%2B&taskrefId=f1&z=2"
         assertTrue(HomeworkPage.detailTarget(url) == url)

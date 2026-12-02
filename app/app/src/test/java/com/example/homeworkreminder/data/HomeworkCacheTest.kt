@@ -27,7 +27,13 @@ class HomeworkCacheTest {
         assertEquals(1, cache.courses)
         assertEquals(123L, cache.syncedAtMillis)
         assertEquals(
-            listOf(HomeworkCache.Entry("Exercise", "Math", 456L, "Tomorrow", "test-reminder")),
+            listOf(
+                HomeworkCache.Entry(
+                    "Exercise", "Math", 456L, "Tomorrow", "test-reminder",
+                    courseId = "course-1", classId = "class-1", workId = "work-1",
+                    status = "pending", remainingMillis = 333,
+                ),
+            ),
             cache.tasks,
         )
     }

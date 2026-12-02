@@ -1,17 +1,18 @@
 package com.example.homeworkreminder.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -29,7 +30,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Refresh
@@ -37,8 +37,6 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,8 +64,6 @@ import com.example.homeworkreminder.data.HomeworkCache
 import com.example.homeworkreminder.net.HtmlParsers
 import com.example.homeworkreminder.net.PLATFORM_ZONE
 import com.example.homeworkreminder.reminder.DEBUG_JOB_ID
-import java.time.ZoneId
-import java.util.Locale
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.delay
@@ -75,10 +71,11 @@ import kotlinx.coroutines.delay
 /** 作业分组：顺序、文案与判定边界集中在这里，UI 与单测共用。 */
 internal enum class HomeworkBucket(val label: String) {
     Today("24 小时内"),
+    Completed("已完成"),
     Week("7 天内"),
     Later("更晚"),
     Unknown("待确认"),
-    Overdue("已过期"),
+    Overdue("已截止"),
 }
 
 internal data class HomeworkGroup(val bucket: HomeworkBucket, val entries: List<HomeworkCache.Entry>)
@@ -89,16 +86,10 @@ internal data class HomeworkGroup(val bucket: HomeworkBucket, val entries: List<
  */
 internal fun groupHomework(tasks: List<HomeworkCache.Entry>, now: Long): List<HomeworkGroup> {
     if (tasks.isEmpty()) return emptyList()
-    val buckets = tasks.groupBy { task ->
-        val deadline = task.deadline
-        when {
-            deadline <= 0L -> HomeworkBucket.Unknown
-            deadline <= now -> HomeworkBucket.Overdue
-            deadline - now <= DAY_MILLIS -> HomeworkBucket.Today
-            deadline - now <= WEEK_MILLIS -> HomeworkBucket.Week
-            else -> HomeworkBucket.Later
-        }
-    }
+    val buckets = tasks.distinctBy { it.reminderId ?: it }.mapNotNull { task ->
+        val bucket = homeworkBucketOf(task, now) ?: return@mapNotNull null
+        bucket to task
+    }.groupBy({ it.first }, { it.second })
     return HomeworkBucket.entries
         .mapNotNull { bucket ->
             buckets[bucket]?.takeIf { it.isNotEmpty() }?.let { entries ->
@@ -106,6 +97,19 @@ internal fun groupHomework(tasks: List<HomeworkCache.Entry>, now: Long): List<Ho
             }
         }
 }
+
+private fun homeworkBucketOf(task: HomeworkCache.Entry, now: Long): HomeworkBucket? =
+    when (homeworkSectionOf(task.status, task.deadline, now)) {
+        HomeworkSection.COMPLETED -> HomeworkBucket.Completed
+        HomeworkSection.CLOSED -> HomeworkBucket.Overdue
+        HomeworkSection.PENDING -> when {
+            task.deadline <= 0L -> HomeworkBucket.Unknown
+            task.deadline - now <= DAY_MILLIS -> HomeworkBucket.Today
+            task.deadline - now <= WEEK_MILLIS -> HomeworkBucket.Week
+            else -> HomeworkBucket.Later
+        }
+        null -> null
+    }
 
 internal fun reminderItemIndex(groups: List<HomeworkGroup>, target: String): Int? {
     var index = 0
@@ -127,7 +131,6 @@ internal fun HomeworkScreen(
     onLogin: () -> Unit,
     onSync: () -> Unit,
     modifier: Modifier = Modifier,
-    onOpenWeb: (() -> Unit)? = null,
     detailIds: Set<String> = emptySet(),
     onOpenDetail: (String) -> Unit = {},
     detailPendingId: String? = null,
@@ -139,6 +142,7 @@ internal fun HomeworkScreen(
     loginExpired: Boolean = false,
     reminderTarget: String? = null,
     onReminderTargetShown: () -> Unit = {},
+    reminderControls: @Composable () -> Unit = {},
 ) {
     val listState = rememberLazyListState()
     val now by produceState(System.currentTimeMillis()) {
@@ -147,10 +151,14 @@ internal fun HomeworkScreen(
             value = System.currentTimeMillis()
         }
     }
-    val groups = remember(snapshot, now) { groupHomework(snapshot?.tasks.orEmpty(), now) }
+    val tasks = snapshot?.tasks.orEmpty()
+    val partitions = remember(snapshot, now) { partitionHomework(tasks, now) }
+    var module by rememberSaveable { mutableStateOf<HomeworkSection?>(null) }
+    val groups = remember(snapshot, now) { groupHomework(tasks, now) }
     var highlighted by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(reminderTarget, groups) {
         val target = reminderTarget ?: return@LaunchedEffect
+        module = null
         if (target == DEBUG_JOB_ID) {
             if (groups.isNotEmpty()) listState.scrollToItem(0)
             return@LaunchedEffect
@@ -167,8 +175,15 @@ internal fun HomeworkScreen(
             highlighted = null
         }
     }
+    val activeModule = module
+    BackHandler(enabled = activeModule != null) { module = null }
+    if (activeModule != null) {
+        HomeworkModule(activeModule, partitions[activeModule].orEmpty(), now, modifier,
+            detailIds, detailPendingId, onOpenDetail, onExit = { module = null })
+        return
+    }
     Column(modifier.fillMaxSize()) {
-        HomeworkSummaryBar(snapshot, groups, now, syncing, onSync, onOpenWeb, showingCache)
+        HomeworkSummaryBar(snapshot, partitions, now, syncing, onSync, showingCache, reminderControls) { module = it }
         HomeworkNotice(
             snapshot = snapshot,
             syncing = syncing,
@@ -183,9 +198,8 @@ internal fun HomeworkScreen(
             cacheAccountUnconfirmed = cacheAccountUnconfirmed,
             loginExpired = loginExpired,
         )
-        val tasks = snapshot?.tasks.orEmpty()
-        if (tasks.isEmpty()) {
-            HomeworkEmpty(snapshot, signedIn, syncing, onSync, onLogin, Modifier.weight(1f))
+        if (groups.isEmpty() && reminderTarget != DEBUG_JOB_ID) {
+            HomeworkEmpty(snapshot, now, signedIn, syncing, onSync, onLogin, showingCache, Modifier.weight(1f))
         } else {
             LazyColumn(
                 state = listState,
@@ -204,7 +218,7 @@ internal fun HomeworkScreen(
                     items(group.entries) { task ->
                         val detailId = task.reminderId
                         HomeworkCard(
-                            onOpenDetail = detailId?.let { id -> { onOpenDetail(id) } },
+                            onOpenDetail = detailId?.takeIf { it in detailIds || com.example.homeworkreminder.DetailRecovery.canSync(task.status) }?.let { id -> { onOpenDetail(id) } },
                             detailAvailable = detailId != null && detailId in detailIds,
                             detailPending = detailId != null && detailId == detailPendingId,
                             task = task,
@@ -220,36 +234,82 @@ internal fun HomeworkScreen(
 }
 
 @Composable
+private fun HomeworkModule(
+    section: HomeworkSection,
+    entries: List<HomeworkCache.Entry>,
+    now: Long,
+    modifier: Modifier,
+    detailIds: Set<String>,
+    detailPendingId: String?,
+    onOpenDetail: (String) -> Unit,
+    onExit: () -> Unit,
+) {
+    Column(modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onExit) { Text("← 返回") }
+            Text(section.label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            IconButton(onClick = onExit) { Icon(Icons.Filled.Home, contentDescription = "返回作业首页") }
+        }
+        HorizontalDivider()
+        if (entries.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(section.emptyMessage, style = MaterialTheme.typography.bodyMedium)
+            }
+        } else {
+            LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp)) {
+                items(entries.sortedBy { it.deadline.takeIf { deadline -> deadline > 0L } ?: Long.MAX_VALUE }) { task ->
+                    val detailId = task.reminderId
+                    HomeworkCard(
+                        task = task,
+                        bucket = requireNotNull(homeworkBucketOf(task, now)),
+                        now = now,
+                        highlighted = false,
+                        onOpenDetail = detailId?.takeIf { it in detailIds || com.example.homeworkreminder.DetailRecovery.canSync(task.status) }?.let { id -> { onOpenDetail(id) } },
+                        detailAvailable = detailId != null && detailId in detailIds,
+                        detailPending = detailId != null && detailId == detailPendingId,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun HomeworkSummaryBar(
     snapshot: HomeworkCache?,
-    groups: List<HomeworkGroup>,
+    partitions: Map<HomeworkSection, List<HomeworkCache.Entry>>,
     now: Long,
     syncing: Boolean,
     onSync: () -> Unit,
-    onOpenWeb: (() -> Unit)?,
     showingCache: Boolean,
+    reminderControls: @Composable () -> Unit,
+    onOpenModule: (HomeworkSection) -> Unit,
 ) {
-    val tasks = snapshot?.tasks.orEmpty()
-    val overdue = groups.firstOrNull { it.bucket == HomeworkBucket.Overdue }?.entries?.size ?: 0
-    val today = groups.firstOrNull { it.bucket == HomeworkBucket.Today }?.entries?.size ?: 0
     Surface(color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxWidth()) {
-            HomeworkPageTitle(now, tasks.isEmpty(), onOpenWeb)
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SummaryCell(tasks.size, "待完成", MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
-                SummaryCell(today, "24 小时内", MaterialTheme.colorScheme.tertiary, Modifier.weight(1f))
-                SummaryCell(overdue, "已过期", MaterialTheme.colorScheme.error, Modifier.weight(1f))
-                IconButton(onClick = onSync, enabled = !syncing, modifier = Modifier.size(48.dp)
-                    .background(MaterialTheme.colorScheme.primaryContainer, ControlShape)) {
+                HomeworkSection.entries.forEachIndexed { index, section ->
+                    if (index > 0) SummaryDivider()
+                    val color = when (section) {
+                        HomeworkSection.PENDING -> MaterialTheme.colorScheme.onSurface
+                        HomeworkSection.COMPLETED -> MaterialTheme.colorScheme.primary
+                        HomeworkSection.CLOSED -> MaterialTheme.colorScheme.error
+                    }
+                    SummaryCell(partitions[section].orEmpty().size, section.label, color, Modifier.weight(1f)) {
+                        onOpenModule(section)
+                    }
+                }
+                IconButton(onClick = onSync, enabled = !syncing) {
                     if (syncing) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     } else {
                         Icon(Icons.Outlined.Refresh, contentDescription = "同步作业")
                     }
                 }
+                reminderControls()
             }
             Text(
                 summaryCaption(snapshot, now, showingCache),
@@ -264,43 +324,30 @@ private fun HomeworkSummaryBar(
     }
 }
 
-private val pageDateFormat = DateTimeFormatter.ofPattern("M 月 d 日 · E", Locale.SIMPLIFIED_CHINESE)
-
 @Composable
-private fun HomeworkPageTitle(now: Long, empty: Boolean, onOpenWeb: (() -> Unit)?) {
-    var more by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            val date = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault())
-            Text("今天，${date.format(pageDateFormat)}", style = MaterialTheme.typography.headlineSmall)
-            Text(if (empty) "目前没有未交作业" else "先完成最临近的一项，其余按时间整理。",
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (onOpenWeb != null) Box {
-            IconButton(onClick = { more = true }) { Icon(Icons.Outlined.MoreVert, "更多作业操作") }
-            DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
-                DropdownMenuItem(text = { Text("官方课程网页") }, onClick = { more = false; onOpenWeb() })
-            }
-        }
-    }
-}
-
-@Composable
-private fun SummaryCell(count: Int, label: String, color: Color, modifier: Modifier = Modifier) {
-    Column(modifier.padding(vertical = 6.dp)) {
+private fun SummaryCell(count: Int, label: String, color: Color, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Column(modifier.clickable(role = Role.Button, onClick = onClick).padding(vertical = 6.dp)) {
         Text(
-            "$count",
+            "$count ›",
+            modifier = Modifier.clearAndSetSemantics { contentDescription = "$label，$count 项，进入$label" },
             style = MaterialTheme.typography.headlineSmall.copy(
-                fontSize = 28.sp,
+                fontSize = 24.sp,
                 fontWeight = FontWeight.SemiBold,
                 fontFeatureSettings = "tnum",
             ),
             color = color,
             maxLines = 1,
         )
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(label, modifier = Modifier.clearAndSetSemantics {}, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+}
+
+@Composable
+private fun SummaryDivider() {
+    Box(
+        Modifier.padding(horizontal = 10.dp).width(1.dp).height(24.dp)
+            .background(MaterialTheme.colorScheme.outlineVariant),
+    )
 }
 
 private fun summaryCaption(snapshot: HomeworkCache?, now: Long, showingCache: Boolean): String {
@@ -308,9 +355,9 @@ private fun summaryCaption(snapshot: HomeworkCache?, now: Long, showingCache: Bo
     val syncedAt = snapshot.syncedAtMillis ?: return "${snapshot.courses} 门课程 · 同步时间未知"
     val stamp = HtmlParsers.formatTime(syncedAt)
     val day = HtmlParsers.formatTime(now).substring(0, 10)
-    val whenText = if (stamp.startsWith(day)) stamp.substring(11) else stamp.substring(5)
+    val whenText = if (stamp.startsWith(day)) "今天 ${stamp.substring(11)}" else stamp.substring(5)
     return if (showingCache) "${snapshot.courses} 门课程 · 上次同步 $whenText"
-    else "${snapshot.courses} 门课程 · $whenText 更新"
+    else "${snapshot.courses} 门课程 · $whenText 已同步"
 }
 
 @Composable
@@ -352,9 +399,9 @@ private fun HomeworkNotice(
             action = if (signedIn) onSync else onLogin
         }
         error != null -> {
-            container = MaterialTheme.colorScheme.errorContainer
-            content = MaterialTheme.colorScheme.onErrorContainer
-            icon = Icons.Outlined.Warning
+            container = MaterialTheme.colorScheme.secondaryContainer
+            content = MaterialTheme.colorScheme.onSecondaryContainer
+            icon = Icons.Outlined.Info
             title = "同步未完成，仍显示上次完整结果"
             actionLabel = if (signedIn) "重试" else "重新登录"
             action = if (signedIn) onSync else onLogin
@@ -446,13 +493,13 @@ private fun HomeworkGroupHeader(bucket: HomeworkBucket, count: Int) {
         Spacer(Modifier.width(7.dp))
         Text(
             bucket.label,
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 0.4.sp),
             color = color,
             fontWeight = FontWeight.SemiBold,
         )
         Spacer(Modifier.width(6.dp))
         Box(
-            Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(50))
+            Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(6.dp))
                 .padding(horizontal = 6.dp, vertical = 1.dp),
         ) {
             Text("$count", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -460,7 +507,6 @@ private fun HomeworkGroupHeader(bucket: HomeworkBucket, count: Int) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HomeworkCard(
     task: HomeworkCache.Entry,
@@ -471,22 +517,23 @@ private fun HomeworkCard(
     detailPending: Boolean,
     onOpenDetail: (() -> Unit)?,
 ) {
-    val accent = bucketColor(bucket)
+    val visualBucket = if (bucket == HomeworkBucket.Overdue || bucket == HomeworkBucket.Completed) HomeworkBucket.Week else bucket
+    val accent = bucketColor(visualBucket)
     val container by animateColorAsState(
-        targetValue = if (highlighted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+        targetValue = if (highlighted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
         animationSpec = tween(durationMillis = if (highlighted) 0 else 500),
         label = "cardHighlight",
     )
-    val border = when (bucket) {
+    val border = when (visualBucket) {
         HomeworkBucket.Overdue -> BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f))
         HomeworkBucket.Today -> BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.28f))
         else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     }
-    val shape = CardShape
+    val shape = RoundedCornerShape(14.dp)
     val content: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
             Box(Modifier.width(3.dp).fillMaxHeight().background(accent, RoundedCornerShape(2.dp)))
-            Row(Modifier.weight(1f).padding(16.dp)) {
+            Row(Modifier.weight(1f).padding(start = 13.dp, top = 12.dp, end = 12.dp, bottom = 11.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
                         task.title,
@@ -504,24 +551,25 @@ private fun HomeworkCard(
                         )
                     }
                     if (detailPending) {
-                        Text("正在获取答题入口…", style = MaterialTheme.typography.labelSmall,
+                        Text("正在获取详情…", style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary)
-                    } else if (!detailAvailable && onOpenDetail != null) {
-                        Text("点击后同步并打开详情", style = MaterialTheme.typography.labelSmall,
+                    } else if (!detailAvailable) {
+                        Text(if (com.example.homeworkreminder.DetailRecovery.canSync(task.status)) "点按同步后打开详情"
+                            else "这份作业缺少详情链接", style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Spacer(Modifier.size(5.dp))
-                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             cardDeadlineText(task, now),
-                            Modifier.padding(end = 8.dp),
-                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum", fontSize = 13.sp),
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        UrgencyChip(task.deadline, now, bucket)
+                        UrgencyChip(task.deadline, now, visualBucket,
+                            submitted = task.status == "SUBMITTED" || task.status == "EXPIRED")
                     }
                 }
                 if (detailAvailable) {
@@ -533,19 +581,19 @@ private fun HomeworkCard(
         }
     }
     Surface(
-        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
         shape = shape,
         color = container,
         border = border,
     ) {
         Box(if (onOpenDetail == null) Modifier else Modifier.clickable(
-            onClickLabel = "打开作业答题页", onClick = onOpenDetail,
+            onClickLabel = "打开作业详情", onClick = onOpenDetail,
         )) { content() }
     }
 }
 
 @Composable
-private fun UrgencyChip(deadline: Long, now: Long, bucket: HomeworkBucket) {
+private fun UrgencyChip(deadline: Long, now: Long, bucket: HomeworkBucket, submitted: Boolean) {
     val background: Color
     val foreground: Color
     when (bucket) {
@@ -567,10 +615,10 @@ private fun UrgencyChip(deadline: Long, now: Long, bucket: HomeworkBucket) {
         }
     }
     Box(
-        Modifier.background(background, RoundedCornerShape(50)).padding(horizontal = 6.dp, vertical = 2.dp),
+        Modifier.background(background, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
         Text(
-            urgencyLabel(deadline, now),
+            if (submitted) "已提交" else urgencyLabel(deadline, now),
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.SemiBold,
             color = foreground,
@@ -582,15 +630,17 @@ private fun UrgencyChip(deadline: Long, now: Long, bucket: HomeworkBucket) {
 @Composable
 private fun HomeworkEmpty(
     snapshot: HomeworkCache?,
+    now: Long,
     signedIn: Boolean,
     syncing: Boolean,
     onSync: () -> Unit,
     onLogin: () -> Unit,
+    showingCache: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val firstRun = snapshot == null
     Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 32.dp, vertical = 24.dp),
+        modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 64.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -602,15 +652,17 @@ private fun HomeworkEmpty(
         )
         Spacer(Modifier.height(12.dp))
         Text(
-            if (firstRun) "还没有作业数据" else "当前没有未交作业",
+            if (firstRun) "还没有作业数据" else "当前没有可显示的作业",
             style = MaterialTheme.typography.titleMedium,
         )
         Spacer(Modifier.height(6.dp))
         Text(
             if (firstRun) {
-                if (signedIn) "同步后可在这里查看未交作业。" else "登录学习通后，把未交作业整理到这里。"
+                if (signedIn) "同步后可在这里查看作业。" else "登录学习通后可查看作业。"
             } else {
-                "今天的作业清单已清空。"
+                summaryCaption(snapshot, now, showingCache).let { caption ->
+                    if (caption.startsWith("尚未")) caption else "上次同步：${caption.substringAfter("· ").removeSuffix(" 已同步").removePrefix("上次同步 ")}"
+                }
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -628,7 +680,7 @@ private fun HomeworkEmpty(
 private fun bucketColor(bucket: HomeworkBucket): Color = when (bucket) {
     HomeworkBucket.Overdue -> MaterialTheme.colorScheme.error
     HomeworkBucket.Today -> MaterialTheme.colorScheme.tertiary
-    HomeworkBucket.Week -> MaterialTheme.colorScheme.primary
+    HomeworkBucket.Week, HomeworkBucket.Completed -> MaterialTheme.colorScheme.primary
     HomeworkBucket.Later, HomeworkBucket.Unknown -> MaterialTheme.colorScheme.onSurfaceVariant
 }
 

@@ -11,9 +11,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.Alignment
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
@@ -23,8 +20,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.example.homeworkreminder.schedule.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.LocalDateTime
 
@@ -35,6 +36,31 @@ private const val EXTERNAL_STORAGE_PROVIDER = "com.android.externalstorage.docum
 // 输入里的控制字符会被清掉，所以这两个分隔符不会出现在存档里。
 private const val CELL_SEPARATOR = "\u0002"
 private const val FIELD_SEPARATOR = "\u0001"
+private const val SAVE_FAILED = "未能保存本周编辑，草稿已保留，请重试。"
+
+/**
+ * 串行写盘队列：后一次写等前一次写完再开始，避免快速连改时旧草稿覆盖新草稿。
+ * 写盘本身用 NonCancellable 包住，界面重组或退到后台不会把写到一半的文件丢掉。
+ */
+private class EditWriteQueue {
+    private var last: Job? = null
+
+    fun submit(scope: CoroutineScope, write: suspend () -> Unit, fail: () -> Unit, finish: () -> Unit) {
+        val previous = last
+        last = scope.launch {
+            try {
+                previous?.join()
+                withContext(NonCancellable) { write() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                fail()
+            } finally {
+                finish()
+            }
+        }
+    }
+}
 
 /**
  * 下载目录在 DocumentsUI 里的 document id（通常是 `primary:Download`）。
@@ -89,7 +115,6 @@ private val weekDraftSaver: Saver<List<WeeklyCellEdit>?, String> = Saver(
     },
 )
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ScheduleScreen(
     loginExpired: Boolean,
@@ -119,11 +144,14 @@ fun ScheduleScreen(
     var draft by rememberSaveable(selected?.id, selectedWeek, stateSaver = weekDraftSaver) {
         mutableStateOf<List<WeeklyCellEdit>?>(null)
     }
-    var editSaving by remember { mutableStateOf(false) }
+    var editWrites by remember { mutableIntStateOf(0) }
+    val editSaving = editWrites > 0
+    val editWriter = remember { EditWriteQueue() }
+    /** 进入编辑前的已存内容：即时落盘后，「放弃修改」靠它写回去。 */
+    var editBaseline by remember { mutableStateOf<List<WeeklyCellEdit>?>(null) }
     var editNotice by rememberSaveable { mutableStateOf<String?>(null) }
     var discardAsk by remember { mutableStateOf(false) }
     var cellTarget by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    var management by rememberSaveable { mutableStateOf(false) }
     var tutorial by remember { mutableStateOf(false) }
     var calibration by remember { mutableStateOf<ScheduleSource?>(null) }
     var manualImport by remember { mutableStateOf(false) }
@@ -208,48 +236,69 @@ fun ScheduleScreen(
 
     fun exitEdit() {
         draft = null
+        editBaseline = null
         editNotice = null
     }
 
-    /** 有未保存修改就先确认；没改直接退出，什么都不写。 */
+    /**
+     * 把整周草稿立刻落盘。写盘串行执行，快速连改也不会被旧内容覆盖；
+     * 失败保留草稿并给出可重试的提示，不静默吞掉。
+     */
+    fun persist(cells: List<WeeklyCellEdit>, failure: String = SAVE_FAILED, afterSuccess: (() -> Unit)? = null) {
+        val source = selected ?: return
+        val targetWeek = selectedWeek
+        editWrites += 1
+        editNotice = null
+        editWriter.submit(scope,
+            write = {
+                repo.saveWeekEdits(source, targetWeek, cells)
+                if (selectedId == source.id && selectedWeek == targetWeek) {
+                    edits = cells
+                    exported = null
+                }
+                afterSuccess?.invoke()
+            },
+            fail = { editNotice = failure },
+            finish = { editWrites -= 1 },
+        )
+    }
+
+    /** 有改动就先确认；没改动直接退出，什么都不写。 */
     fun requestExitEdit() {
         if (editSaving) return
-        if (draft != null && (draft ?: emptyList()) != edits) discardAsk = true else exitEdit()
+        val baseline = editBaseline
+        if (draft != null && baseline != null && draft != baseline) discardAsk = true else exitEdit()
     }
 
     fun startEdit() {
         if (!editsReady || editSaving || selected == null) return
-        management = false
         error = null
         editNotice = null
+        // 留一份进入编辑前的快照：改格子会即时落盘，「放弃修改」靠它回滚。
+        editBaseline = edits
         draft = edits
     }
 
-    fun saveDraft() {
-        val source = selected ?: return
-        val target = draft ?: return
+    /** 改一格就存一次：不点任何按钮、直接从最近任务划掉也不会丢。 */
+    fun editCell(next: List<WeeklyCellEdit>) {
+        draft = next
+        persist(next)
+    }
+
+    /** 顶栏「保存」：确认已落盘后退出编辑模式。 */
+    fun finishEdit() {
         if (editSaving) return
-        val targetWeek = selectedWeek
-        val cells = target.sortedWith(compareBy({ it.day }, { it.period }))
-        editSaving = true
-        editNotice = null
-        scope.launch {
-            try {
-                repo.saveWeekEdits(source, targetWeek, cells)
-                if (selectedId == source.id && selectedWeek == targetWeek) {
-                    edits = cells
-                    draft = null
-                    exported = null
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // 保存失败保留草稿，不关闭编辑模式。
-                editNotice = "未能保存本周编辑，草稿已保留，请重试。"
-            } finally {
-                editSaving = false
-            }
-        }
+        val current = draft ?: return exitEdit()
+        if (current != edits) persist(current) { exitEdit() } else exitEdit()
+    }
+
+    /** 放弃本次修改：把进入编辑前的已存内容写回去，磁盘上也回到原样。 */
+    fun discardEdits() {
+        discardAsk = false
+        val baseline = editBaseline
+        if (baseline == null || draft == baseline) return exitEdit()
+        draft = baseline
+        persist(baseline, failure = "未能撤销本次修改，请重试。") { exitEdit() }
     }
 
     LaunchedEffect(request) {
@@ -281,7 +330,6 @@ fun ScheduleScreen(
             try {
                 val imported = repo.readManualImport(uri)
                 manualImport = true
-                management = false
                 calibrationError = null
                 calibration = imported
             } catch (e: CancellationException) {
@@ -348,31 +396,20 @@ fun ScheduleScreen(
                 week = selectedWeek,
                 weekStart = review.weekStart(selectedWeek),
                 saving = editSaving,
-                dirty = shownEdits != edits,
                 notice = editNotice,
                 cancel = ::requestExitEdit,
-                save = ::saveDraft,
+                save = ::finishEdit,
             )
             ScheduleGrid(
                 review, active, selectedWeek, now, Modifier.weight(1f),
                 onCellEdit = { day, period -> if (!editSaving) cellTarget = day to period },
                 cellEdits = shownEdits,
                 textScale = textScale,
+                controls = {},
             )
         }
     } else {
         Column(modifier.fillMaxSize()) {
-            FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("本周课表", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.headlineSmall)
-                if (review != null) FilledTonalButton(onClick = ::startEdit, enabled = !busy && editsReady,
-                    shape = ControlShape, modifier = Modifier.heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp)) {
-                    Text(if (edits.isNotEmpty()) "继续编辑" else "编辑本周")
-                }
-                TextButton(onClick = { management = true }, modifier = Modifier.heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp)) { Text("数据管理") }
-            }
             if (review != null) WeekNavigation(review, selectedWeek, today, busy) {
                 week = it
                 exported = null
@@ -382,69 +419,61 @@ fun ScheduleScreen(
                 onCellEdit = null,
                 cellEdits = edits,
                 textScale = textScale,
-            )
-        }
-        if (management) ModalBottomSheet(
-            onDismissRequest = { management = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ) {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                ScheduleControls(
-                    textScale = textScale,
-                    onTextScale = ::changeTextScale,
-                    sources = sources,
-                    selected = selected,
-                    loginExpired = loginExpired,
-                    busy = busy,
-                    editsReady = editsReady,
-                    hasEdits = edits.isNotEmpty(),
-                    hasCourses = active.isNotEmpty(),
-                    error = error,
-                    exported = exported,
-                    operation = operation,
-                    onSelectSource = ::choose,
-                    onAdjust = ::startEdit,
-                    onUndo = {
-                        if (selected != null && editsReady && !busy) {
-                            editSaving = true
-                            scope.launch {
-                                try {
-                                    repo.saveWeekEdits(selected, selectedWeek, emptyList())
-                                    edits = emptyList()
-                                    error = null
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (_: Exception) {
-                                    error = "未能撤销本周编辑，请重试。"
-                                } finally {
-                                    editSaving = false
+                controls = {
+                    ScheduleControls(
+                        sources = sources,
+                        selected = selected,
+                        loginExpired = loginExpired,
+                        busy = busy,
+                        editsReady = editsReady,
+                        hasEdits = edits.isNotEmpty(),
+                        hasCourses = active.isNotEmpty(),
+                        error = error,
+                        exported = exported,
+                        operation = operation,
+                        onSelectSource = ::choose,
+                        onAdjust = ::startEdit,
+                        onUndo = {
+                            if (selected != null && editsReady && !busy) {
+                                editWrites += 1
+                                scope.launch {
+                                    try {
+                                        repo.saveWeekEdits(selected, selectedWeek, emptyList())
+                                        edits = emptyList()
+                                        error = null
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        error = "未能撤销本周编辑，请重试。"
+                                    } finally {
+                                        editWrites -= 1
+                                    }
                                 }
                             }
-                        }
-                    },
-                    onImport = { open.launch(arrayOf("*/*")) },
-                    onExportOrReload = {
-                        if (selected == null) {
-                            error = null
-                            request++
-                        } else {
-                            pendingId = selected.id
-                            pendingWeek = selectedWeek
-                            save.launch(selected.review.exportName(selectedWeek))
-                        }
-                    },
-                    onOpenCduPortal = ::openCduPortal,
-                    onTutorial = { management = false; tutorial = true },
-                    onCalibrate = {
-                        management = false
-                        manualImport = false
-                        calibrationError = null
-                        calibration = selected
-                    },
-                    onLogin = onLogin,
-                )
-            }
+                        },
+                        onImport = { open.launch(arrayOf("*/*")) },
+                        onExportOrReload = {
+                            if (selected == null) {
+                                error = null
+                                request++
+                            } else {
+                                pendingId = selected.id
+                                pendingWeek = selectedWeek
+                                save.launch(selected.review.exportName(selectedWeek))
+                            }
+                        },
+                        onOpenCduPortal = ::openCduPortal,
+                        onTutorial = { tutorial = true },
+                        onCalibrate = {
+                            manualImport = false
+                            calibrationError = null
+                            calibration = selected
+                        },
+                        onLogin = onLogin,
+                    )
+                },
+            )
+            if (review != null) GridTextToolbar(textScale, !busy) { changeTextScale(it) }
         }
     }
 
@@ -461,8 +490,10 @@ fun ScheduleScreen(
             conflicts = occupants.size,
             dismiss = { cellTarget = null },
             confirm = { cell ->
-                draft = WeekEditDraft.merge(shownEdits, day, period, cell, prefill, occupants)
+                val next = WeekEditDraft.merge(shownEdits, day, period, cell, prefill, occupants)
                 cellTarget = null
+                // 确认一格就落盘：不点顶栏按钮、直接划掉或退出也不会丢。
+                if (next != shownEdits) editCell(next)
             },
         )
     }
@@ -473,7 +504,7 @@ fun ScheduleScreen(
             title = { Text("放弃本周编辑？") },
             text = { Text("这一周未保存的修改会丢失，课表回到上次保存的样子。") },
             confirmButton = {
-                TextButton(onClick = { discardAsk = false; exitEdit() }, modifier = Modifier.heightIn(min = 48.dp)) {
+                TextButton(onClick = ::discardEdits, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text("放弃修改")
                 }
             },

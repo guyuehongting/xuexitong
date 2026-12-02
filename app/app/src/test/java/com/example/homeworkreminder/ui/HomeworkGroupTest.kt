@@ -35,9 +35,9 @@ class HomeworkGroupTest {
             ),
             groups.map { it.bucket },
         )
-        // 正好到期算已过期，组内按截止时间升序
-        assertEquals(listOf("overdue", "atDeadline"), groups[4].entries.map { it.title })
-        assertEquals(listOf("todayEdge"), groups[0].entries.map { it.title })
+        // 正好到期仍在 Today；只有严格早于当前时间才算截止。
+        assertEquals(listOf("overdue"), groups[4].entries.map { it.title })
+        assertEquals(listOf("atDeadline", "todayEdge"), groups[0].entries.map { it.title })
         assertEquals(listOf("weekEdge"), groups[1].entries.map { it.title })
         assertEquals(listOf("later"), groups[2].entries.map { it.title })
         assertEquals(listOf("unknown"), groups[3].entries.map { it.title })
@@ -53,7 +53,7 @@ class HomeworkGroupTest {
 
     @Test
     fun overdueOnlyAndReminderIndexIncludeGroupHeaders() {
-        val overdue = task("overdue", now).copy(reminderId = "expired")
+        val overdue = task("overdue", now - 1).copy(reminderId = "expired")
         val today = task("today", now + 1).copy(reminderId = "upcoming")
         val mixed = groupHomework(listOf(overdue, today), now)
         assertEquals(1, reminderItemIndex(mixed, "upcoming"))
@@ -65,9 +65,19 @@ class HomeworkGroupTest {
     }
 
     @Test
+    fun submittedUpcomingIsOnlyInCompletedImmediatelyAfterToday() {
+        val pending = task("pending", now + 1)
+        val submitted = task("submitted", now + 1).copy(status = "SUBMITTED", reminderId = "same")
+        val groups = groupHomework(listOf(pending, submitted, submitted.copy(status = "TODO"),
+            task("closed-submitted", now - 1).copy(status = "GRADED")), now)
+        assertEquals(listOf(HomeworkBucket.Today, HomeworkBucket.Completed), groups.map { it.bucket })
+        assertEquals(listOf(pending, submitted), groups.flatMap { it.entries })
+    }
+
+    @Test
     fun labelsAndUrgencyStayStable() {
         assertEquals(
-            listOf("24 小时内", "7 天内", "更晚", "待确认", "已过期"),
+            listOf("24 小时内", "已完成", "7 天内", "更晚", "待确认", "已截止"),
             HomeworkBucket.entries.map { it.label },
         )
         assertEquals("待确认", urgencyLabel(0, now))

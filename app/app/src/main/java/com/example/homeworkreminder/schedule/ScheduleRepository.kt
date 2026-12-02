@@ -38,24 +38,21 @@ class ScheduleRepository(private val context: Context) {
             json.encodeToString(AdjustmentRecord.serializer(), AdjustmentRecord(adjustment)))
     }
 
+    /** 逐格编辑的存档：读写规则统一在 [WeekEditsArchive]，本地落地用 AtomicFile。 */
+    private val weekEdits = WeekEditsArchive(
+        store = AtomicFileWeekEditsStore(File(context.filesDir, EDITS)),
+        legacy = { source, week -> readAdjustment(source, week) },
+    )
+
     /**
      * 第 [week] 周的逐格编辑。新格式优先；没有时把旧的单次调课迁移成等价逐格编辑（不改动旧文件与原始记录）。
      */
-    internal suspend fun readWeekEdits(source: ScheduleSource, week: Int): List<WeeklyCellEdit> = withContext(Dispatchers.IO) {
-        val stored = readStored(editFile(source, week))
-            ?.let { text -> runCatching { json.decodeFromString<WeeklyCellEdits>(text) }.getOrNull() }
-        if (stored != null) return@withContext if (stored.week == week) WeeklyEdits.sanitize(stored.edits) else emptyList()
-        WeeklyEdits.migrate(source.review, week, readAdjustment(source, week))
-    }
+    internal suspend fun readWeekEdits(source: ScheduleSource, week: Int): List<WeeklyCellEdit> =
+        withContext(Dispatchers.IO) { weekEdits.read(source, week) }
 
     /** 整体原子保存；空列表等于把这一周（包括从旧调课迁移来的编辑）重置回原课表。 */
-    internal suspend fun saveWeekEdits(source: ScheduleSource, week: Int, edits: List<WeeklyCellEdit>) = withContext(Dispatchers.IO) {
-        val clean = WeeklyEdits.normalize(edits)
-        val folder = File(context.filesDir, EDITS)
-        if (!folder.isDirectory && !folder.mkdirs()) throw IOException("无法建立课表编辑目录。")
-        writeAtomically(editFile(source, week), json.encodeToString(WeeklyCellEdits.serializer(), WeeklyCellEdits(week, clean)))
-        // 新版存档优先；保留旧文件作为原始记录。
-    }
+    internal suspend fun saveWeekEdits(source: ScheduleSource, week: Int, edits: List<WeeklyCellEdit>) =
+        withContext(Dispatchers.IO) { weekEdits.save(source, week, edits) }
 
     private fun readStored(file: AtomicFile): String? = try {
         file.openRead().bufferedReader().use { it.readText() }
@@ -75,8 +72,6 @@ class ScheduleRepository(private val context: Context) {
     }
 
     private fun adjustmentFile(source: ScheduleSource, week: Int) = AtomicFile(weekPath(ADJUSTMENTS, source, week))
-
-    private fun editFile(source: ScheduleSource, week: Int) = AtomicFile(weekPath(EDITS, source, week))
 
     private fun weekPath(folder: String, source: ScheduleSource, week: Int): File {
         require(week in 1..source.review.totalWeeks) { "第 $week 周不在 1–${source.review.totalWeeks} 之间。" }
@@ -173,6 +168,28 @@ class ScheduleRepository(private val context: Context) {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { if (it.moveToFirst()) it.getString(0) else null }
     }.getOrNull()?.takeIf { it.isNotBlank() }
+}
+
+/** 用 AtomicFile 落地：写失败不留半截文件，读取时自动回退到上一次的 .bak。 */
+private class AtomicFileWeekEditsStore(private val folder: File) : WeekEditsStore {
+    override fun read(name: String): String? = try {
+        AtomicFile(File(folder, name)).openRead().bufferedReader().use { it.readText() }
+    } catch (_: java.io.FileNotFoundException) {
+        null
+    }
+
+    override fun write(name: String, text: String) {
+        if (!folder.isDirectory && !folder.mkdirs()) throw IOException("无法建立课表编辑目录。")
+        val file = AtomicFile(File(folder, name))
+        val output = file.startWrite()
+        try {
+            output.write(text.toByteArray())
+            file.finishWrite(output)
+        } catch (e: IOException) {
+            file.failWrite(output)
+            throw e
+        }
+    }
 }
 
 @Serializable

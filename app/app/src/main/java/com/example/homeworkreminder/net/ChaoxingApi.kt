@@ -3,6 +3,7 @@ package com.example.homeworkreminder.net
 import android.webkit.CookieManager
 import com.example.homeworkreminder.data.Course
 import com.example.homeworkreminder.data.HomeworkTask
+import com.example.homeworkreminder.data.TaskStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
@@ -42,10 +43,13 @@ internal fun accountId(cookie: String?): String? = cookie?.split(';')?.firstNotN
 
 internal fun currentAccount(): String? = accountId(CookieManager.getInstance().getCookie(COURSE_URL.toString()))
 
+internal data class LoadedPage(val body: String, val finalUrl: String)
+
 internal class ChaoxingApi(
     private val load: suspend (HttpUrl) -> String,
     private val nowMillis: () -> Long = System::currentTimeMillis,
     private val onAnswerLink: (String) -> Unit = {},
+    private val loadDetailPage: (suspend (HttpUrl) -> LoadedPage)? = null,
 ) {
     internal var listStructure: SyncDiagnostic.ListStructure? = null
         private set
@@ -56,7 +60,8 @@ internal class ChaoxingApi(
             onResponse: (WorkListResponse) -> Unit = {},
             onAnswerLink: (String) -> Unit = {},
         ) = ChaoxingApi(
-            load = { loadChaoxingPage(it, userAgent, onRedirect, onResponse) },
+            load = { loadChaoxingPage(it, userAgent, onRedirect, onResponse).body },
+            loadDetailPage = { loadChaoxingPage(it, userAgent, onRedirect, onResponse) },
             onAnswerLink = onAnswerLink,
         )
     }
@@ -128,30 +133,50 @@ internal class ChaoxingApi(
             coroutineContext.ensureActive()
             onProgress(Progress(SyncDiagnostic.Stage.WORK_LIST, index + 1, courses.size))
             val rows = readPart(SyncDiagnostic.Stage.WORK_LIST, index, courses.size) { fetchWorkList(course) }
-            rows.filter(HomeworkTask::isTodo).forEach { tasks.putIfAbsent(it.key, it) }
+            rows.filter { it.isTodo || it.status == TaskStatus.EXPIRED.name }.forEach { tasks.putIfAbsent(it.key, it) }
         }
-        val details = tasks.values.mapIndexed { index, task ->
+        val todo = tasks.values.filter(HomeworkTask::isTodo)
+        val details = todo.mapIndexed { index, task ->
             coroutineContext.ensureActive()
             listStructure = null
-            onProgress(Progress(SyncDiagnostic.Stage.WORK_DETAIL, index + 1, tasks.size))
-            readPart(SyncDiagnostic.Stage.WORK_DETAIL, index, tasks.size) {
-                val html = load(task.url.toHttpUrl())
-                val detail = HtmlParsers.parseWorkDetail(
-                    html, task.publishText, nowMillis(), task.remainingMillis,
-                )
-                val answer = WorkAnswerLink.extract(html, task.url)
-                onAnswerLink("ANSWER_LINK_${answer.outcome.name}")
-                task.copy(
-                    deadline = detail.deadline,
-                    deadlineText = if (detail.deadline > 0) detail.deadlineText else detail.deadlineText.ifBlank { task.deadlineText },
-                    answerUrl = answer.url.orEmpty(),
-                )
+            onProgress(Progress(SyncDiagnostic.Stage.WORK_DETAIL, index + 1, todo.size))
+            // 单项作业详情读不出来时跳过它，而不是让整次同步作废：
+            // 详情彼此独立，一个页面读失败不应该让其余作业全部丢失。
+            // 代价：被跳过的那项可能停在列表页的“未知截止时间”，需要用户点开确认。
+            try {
+                readPart(SyncDiagnostic.Stage.WORK_DETAIL, index, todo.size) {
+                    val request = task.url.toHttpUrl()
+                    val loaded = loadDetailPage?.invoke(request) ?: LoadedPage(load(request), task.url)
+                    val html = loaded.body
+                    val redirectedDetail = verifiedDetailRedirect(task.url, loaded.finalUrl)
+                    onAnswerLink(if (redirectedDetail != null) "DETAIL_RESPONSE_PHONE_MATCH"
+                        else if (task.url == loaded.finalUrl) "DETAIL_RESPONSE_UNCHANGED" else "DETAIL_RESPONSE_REDIRECT_UNVERIFIED")
+                    val detailNow = nowMillis()
+                    val detail = HtmlParsers.parseWorkDetail(
+                        html, task.publishText, detailNow, task.remainingMillis,
+                    )
+                    val answer = WorkAnswerLink.extract(html, loaded.finalUrl)
+                    onAnswerLink("ANSWER_LINK_${answer.outcome.name}")
+                    task.copy(
+                        deadline = detail.deadline,
+                        deadlineText = detail.deadlineText.ifBlank { task.deadlineText },
+                        mobileDetailUrl = task.mobileDetailUrl ?: redirectedDetail,
+                        answerUrl = com.example.homeworkreminder.ui.HomeworkPage.verifiedPhoneAnswer(
+                            loaded.finalUrl.takeIf { it == (task.mobileDetailUrl ?: redirectedDetail) }, answer.url,
+                        ).orEmpty(),
+                    )
+                }
+            } catch (skipped: PartialSync) {
+                onAnswerLink("DETAIL_SKIPPED")
+                task
             }
         }
+        val syncedAt = nowMillis()
         return Snapshot(
             courses.size,
-            details.sortedWith(compareBy({ it.deadline.takeIf { at -> at > 0 } ?: Long.MAX_VALUE }, { it.title })),
-            syncedAtMillis = nowMillis(),
+            (details + tasks.values.filterNot(HomeworkTask::isTodo))
+                .sortedWith(compareBy({ it.deadline.takeIf { at -> at > 0 } ?: Long.MAX_VALUE }, { it.title })),
+            syncedAtMillis = syncedAt,
         )
     }
 
@@ -190,7 +215,7 @@ internal fun parseCourseList(html: String): List<Course> {
 
 private val http = OkHttpClient.Builder()
     .followRedirects(false)
-    .callTimeout(20, TimeUnit.SECONDS)
+    .callTimeout(45, TimeUnit.SECONDS)
     .build()
 
 private suspend fun loadChaoxingPage(
@@ -198,7 +223,7 @@ private suspend fun loadChaoxingPage(
     userAgent: String,
     onRedirect: () -> Unit,
     onResponse: (WorkListResponse) -> Unit,
-): String = runInterruptible(Dispatchers.IO) {
+): LoadedPage = runInterruptible(Dispatchers.IO) {
     var target = url
     val cookies = CookieManager.getInstance()
     repeat(5) {
@@ -230,7 +255,7 @@ private suspend fun loadChaoxingPage(
                 if (body.contains("id=\"loginForm\"") || body.contains("id=\"pwd\"") && body.contains("passport2.chaoxing.com")) {
                     throw LoginRequired()
                 }
-                return@runInterruptible body
+                return@runInterruptible LoadedPage(body, response.request.url.toString())
             }
         }
     }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,10 +39,10 @@ class LoginActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            HomeworkTheme {
+            MaterialTheme {
                 Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                        WebHeader("登录学习通", ::finish)
+                        TextButton(onClick = { finish() }) { Text("返回作业") }
                         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                         if (failed) {
                             TextButton(onClick = { browser?.loadUrl(LOGIN_URL) }) { Text("登录页面加载失败，重试") }

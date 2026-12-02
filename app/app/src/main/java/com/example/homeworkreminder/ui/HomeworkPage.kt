@@ -59,6 +59,105 @@ internal object HomeworkPage {
         "/mooc-ans/work/doHomeWorkNew",
     )
 
+    fun mobileDetail(url: String?): String? = detailTarget(url)?.takeIf { routeLabel(it) == "PHONE_DETAIL" }
+
+    private val detailId = Regex("[A-Za-z0-9_-]+")
+
+    internal data class DetailIds(val courseId: String, val classId: String, val workId: String)
+
+    fun detailIds(url: String?): DetailIds? {
+        val target = mobileDetail(url)?.toHttpUrlOrNull() ?: return null
+        fun one(vararg keys: String) = keys.flatMap(target::queryParameterValues)
+            .singleOrNull()?.takeIf(detailId::matches)
+        return DetailIds(one("courseId") ?: return null, one("classId", "clazzId") ?: return null,
+            one("taskrefId", "workId") ?: return null)
+    }
+
+    fun detailUrl(courseId: String?, classId: String?, workId: String?): String? {
+        if (listOf(courseId, classId, workId).any { it == null || !detailId.matches(it) }) return null
+        return mobileDetail(okhttp3.HttpUrl.Builder()
+            .scheme("https").host("mooc1.chaoxing.com").addPathSegments("work/phone/task-work")
+            .addQueryParameter("courseId", courseId).addQueryParameter("classId", classId)
+            .addQueryParameter("taskrefId", workId).build().toString())
+    }
+
+    fun verifiedPhoneAnswer(detail: String?, answer: String?): String? {
+        val source = mobileDetail(detail)?.toHttpUrlOrNull() ?: return null
+        if (routeLabel(answer) != "PHONE_ANSWER") return null
+        val target = answer?.toHttpUrlOrNull() ?: return null
+        if (target.host != source.host || target.fragment != null || target.queryParameterValues("workId").size != 1) return null
+        fun identity(url: okhttp3.HttpUrl): List<String>? {
+            fun one(vararg keys: String) = keys.flatMap(url::queryParameterValues).singleOrNull()?.takeIf(String::isNotBlank)
+            return listOf(one("courseId") ?: return null, one("classId", "clazzId") ?: return null,
+                one("taskrefId", "workId") ?: return null)
+        }
+        val expected = identity(source) ?: return null
+        return answer.takeIf { identity(target) == expected }
+    }
+
+    fun selectMobileDetail(candidates: List<String>, course: String, clazz: String, work: String?): String? {
+        if (work.isNullOrBlank()) return null
+        return candidates.distinct().filter { raw ->
+            val url = mobileDetail(raw)?.toHttpUrlOrNull() ?: return@filter false
+            url.queryParameterValues("courseId").singleOrNull() == course &&
+                (url.queryParameterValues("classId") + url.queryParameterValues("clazzId")).singleOrNull() == clazz &&
+                (url.queryParameterValues("taskrefId") + url.queryParameterValues("workId")).singleOrNull() == work
+        }.singleOrNull()
+    }
+
+    /** Fixed labels only: never emit the host, path, or query from a page. */
+    fun routeLabel(url: String?): String {
+        if (!allowed(url)) return "OTHER"
+        val target = url?.toHttpUrlOrNull() ?: return "OTHER"
+        if (target.host !in MOOC_HOSTS) return "OTHER"
+        return when (target.encodedPath.trimEnd('/')) {
+            "/mooc-ans/android/mtaskmsgspecial" -> "LEGACY_DETAIL"
+            "/work/phone/task-work", "/mooc-ans/work/phone/task-work" -> "PHONE_DETAIL"
+            "/mooc-ans/work/phone/doHomeWork" -> "PHONE_ANSWER"
+            "/mooc-ans/work/doHomeWorkNew", "/work/doHomeWorkNew" -> "WEB_ANSWER"
+            else -> "OTHER"
+        }
+    }
+
+    /** Only emit a fixed set of public endpoint components; unknown paths may contain identifiers. */
+    fun diagnosticTarget(url: String?): String {
+        if (!allowed(url)) return "REDACTED"
+        val target = url?.toHttpUrlOrNull() ?: return "REDACTED"
+        if (target.host !in MOOC_HOSTS) return "REDACTED"
+        val path = target.encodedPath.trimEnd('/')
+        return "${target.host}${if (path in detailPaths || path in answerPaths) path else "/REDACTED"}"
+    }
+
+    /** 固定接口前缀：用于识别提交请求打到了哪类端点，不含任何标识符。 */
+    private val requestPrefixes = listOf(
+        "/mooc-ans/work/", "/work/", "/mooc-ans/mooc2/", "/mooc2-ans/",
+        "/mooc-ans/js/", "/mooc-ans/css/", "/mooc-ans/images/"
+    )
+
+    /** 网络请求诊断：只保留主机与固定接口前缀，路径细节与查询一律遮蔽。 */
+    fun diagnosticRequest(url: String?): String {
+        if (!allowed(url)) return "REDACTED"
+        val target = url?.toHttpUrlOrNull() ?: return "REDACTED"
+        if (target.host !in MOOC_HOSTS) return "REDACTED"
+        val path = target.encodedPath
+        val prefix = requestPrefixes.firstOrNull { path.startsWith(it) } ?: return "${target.host}/REDACTED"
+        return "${target.host}$prefix*"
+    }
+
+    fun blockedRequestLabel(url: String?): String = when (rejection(url)) {
+        "SCHEME" -> when (runCatching { URI(url.orEmpty()).scheme?.lowercase() }.getOrNull()) {
+            "js", "jsbridge", "cx" -> "BRIDGE_CANDIDATE"
+            "http" -> "CLEARTEXT"
+            "intent" -> "INTENT"
+            else -> "OTHER_SCHEME"
+        }
+        "HOST" -> "HOST"
+        "PORT" -> "PORT"
+        "USERINFO" -> "USERINFO"
+        "INVALID_URL" -> "INVALID_URL"
+        else -> "ALLOWED"
+    }
+
     /** 诊断标签：只描述帧、方法类别与白名单结论，不包含 URL。 */
     fun navLabel(url: String?, mainFrame: Boolean, method: String): String {
         val decision = if (allowed(url)) "ALLOW" else "BLOCK"

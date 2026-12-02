@@ -50,7 +50,8 @@ class HomeworkSyncTest {
                 "/work/task-list" -> {
                     assertEquals("20", url.queryParameter("courseId"))
                     assertEquals("10", url.queryParameter("classId"))
-                    page(row(1, "未交"), row(2, "待批阅"), row(3, "已完成"), row(4, "已过期"), row(5, "未交"))
+                    page(row(1, "未交"), row(2, "待批阅"), row(3, "已完成"),
+                        row(4, "已过期", remaining = "截止时间：2026-12-30 08:00"), row(5, "未交"))
                 }
                 "/mooc-ans/android/mtaskmsgspecial" -> {
                     val id = url.queryParameter("taskrefId")
@@ -62,11 +63,46 @@ class HomeworkSyncTest {
             }
         }
         val result = api.fetch()
-        // 只为未交作业读取详情，其余状态不产生详情请求。
         assertEquals(listOf("1", "5"), requestedDetails)
         assertEquals(1, result.courses)
-        assertEquals(listOf("2027-01-01 10:00", "2027-01-02 10:00"), result.tasks.map { HtmlParsers.formatTime(it.deadline) })
-        assertEquals(listOf("WORK|20|10|5", "WORK|20|10|1"), result.tasks.map { it.key })
+        val pending = result.tasks.filter { it.isTodo }
+        assertEquals(listOf("2027-01-01 10:00", "2027-01-02 10:00"), pending.map { HtmlParsers.formatTime(it.deadline) })
+        assertEquals(listOf("WORK|20|10|5", "WORK|20|10|1"), pending.map { it.key })
+        val expired = result.tasks.single { !it.isTodo }
+        assertEquals("EXPIRED", expired.status)
+        assertEquals(now - 86_400_000, expired.deadline)
+        assertEquals("截止时间：2026-12-30 08:00", expired.deadlineText)
+    }
+
+    @Test
+    fun siteExpiredMovesToClosedWhileOmittedPendingSurvives() = runBlocking {
+        val account = "local-test-account"
+        val sync = TestCache().open()
+        fun task(key: String, status: String, deadline: Long) =
+            com.example.homeworkreminder.data.HomeworkTask(key, "20", "course", key, status, deadline = deadline)
+        suspend fun refresh(time: Long, vararg rows: com.example.homeworkreminder.data.HomeworkTask) =
+            (sync.refresh(account, { true }) { ChaoxingApi.Snapshot(1, rows.toList(), time) }
+                as HomeworkSync.Result.Success).cache.tasks
+        val day = 86_400_000L
+        refresh(now, task("A", "TODO", now), task("B", "TODO", 0))
+        val expiredA = task("A", "EXPIRED", 0)
+        val expiredUnknown = task("unknown", "EXPIRED", 0)
+        val next = refresh(now + day, expiredA, expiredUnknown)
+        val sections = com.example.homeworkreminder.ui.partitionHomework(next, now + day)
+        assertEquals(listOf("B"), sections.getValue(com.example.homeworkreminder.ui.HomeworkSection.PENDING).map { it.title })
+        assertEquals(listOf("A", "unknown"),
+            sections.getValue(com.example.homeworkreminder.ui.HomeworkSection.CLOSED).map { it.title })
+        assertEquals(now, next.single { it.title == "A" }.deadline)
+        assertEquals(0L, next.single { it.title == "unknown" }.deadline)
+        assertEquals(setOf("B", "unknown"), refresh(now + 8 * day, expiredA, expiredUnknown).map { it.title }.toSet())
+        val observedAgain = refresh(now + 9 * day, expiredA.copy(deadline = now), expiredUnknown)
+        assertEquals(setOf("B", "unknown"), observedAgain.map { it.title }.toSet())
+    }
+
+    @Test
+    fun siteExpiredWithoutKnownDeadlineIsClosed() {
+        assertEquals(com.example.homeworkreminder.ui.HomeworkSection.CLOSED,
+            com.example.homeworkreminder.ui.homeworkSectionOf(com.example.homeworkreminder.ui.EXPIRED_UNSUBMITTED, 0, now))
     }
 
     @Test
@@ -107,7 +143,7 @@ class HomeworkSyncTest {
     }
 
     @Test
-    fun relativeCountdownNeverBecomesAnAbsoluteDeadline() = runBlocking {
+    fun relativeCountdownDoesNotGuessYearOfConflictingDetail() = runBlocking {
         val early = ZonedDateTime.parse("2026-06-01T00:00:00+08:00").toInstant().toEpochMilli()
         val api = fixtureApi(early) { url ->
             when (url.encodedPath) {
@@ -118,7 +154,7 @@ class HomeworkSyncTest {
             }
         }
         val task = api.fetch().tasks.single()
-        // 详情页只给出月日，与列表倒计时相差 200 多天 → 年份不可确认，既不猜年份也不生成精确提醒。
+        // 不为冲突的月日猜年份，改用列表倒计时的估算值与原文。
         assertEquals(0L, task.deadline)
         assertEquals("01-01 10:00（年份未知）", task.deadlineText)
     }
@@ -181,6 +217,7 @@ class HomeworkSyncTest {
 
     @Test
     fun detailWithAnAccessOrErrorMarkerCannotBecomeAnUnknownDeadline() = runBlocking {
+        // 单个详情读不出来（无权限/系统繁忙/未就绪）只跳过该项：不编造截止时间，也不拖垮整次同步。
         val storage = seededCache()
         val original = storage.encoded
         for (body in listOf("<main>无权限</main>", "<main>系统繁忙</main>", "<main aria-busy='true'></main>")) {
@@ -190,8 +227,11 @@ class HomeworkSyncTest {
                 else -> body
             } }
             val result = storage.open().refresh("local-test-account", { true }, api::fetch)
-            assertTrue(result is HomeworkSync.Result.Partial)
-            assertEquals(original, storage.encoded)
+            val success = result as HomeworkSync.Result.Success
+            val entry = success.cache.tasks.single()
+            // 错误页不得被当作详情：截止时间保持未知，不凭空生成。
+            assertEquals(0L, entry.deadline)
+            assertTrue(storage.encoded != original)
         }
     }
 
@@ -245,12 +285,13 @@ class HomeworkSyncTest {
     }
 
     @Test
-    fun successfulSyncWithNoUnsubmittedWorkSavesAnEmptyResult() = runBlocking {
+    fun successfulSyncWithOnlyClosedSubmittedWorkSavesAnEmptyResult() = runBlocking {
         val storage = TestCache()
         val api = fixtureApi(now) { url ->
             when (url.encodedPath) {
                 "/mooc-ans/course/phone/courselistdata" -> courses
                 "/work/task-list" -> page(row(1, "已完成", remaining = ""))
+                "/mooc-ans/android/mtaskmsgspecial" -> "截止时间：2026-12-30 10:00"
                 else -> error("Unexpected request")
             }
         }
@@ -314,7 +355,8 @@ class HomeworkSyncTest {
     }
 
     @Test
-    fun failingDetailReportsItsIndexAndHttpStatusWithoutSaving() = runBlocking {
+    fun failingDetailIsSkippedInsteadOfDiscardingTheWholeSync() = runBlocking {
+        // 详情 503 只丢掉那一项：其余作业照常发布，被跳过项保留列表页信息。
         val storage = seededCache()
         val original = storage.encoded
         val api = fixtureApi(now) { url ->
@@ -327,14 +369,14 @@ class HomeworkSyncTest {
                 else -> error("Unexpected request")
             }
         }
-        val result = storage.open().refresh("local-test-account", { true }, api::fetch) as HomeworkSync.Result.Partial
-        assertEquals(
-            SyncDiagnostic(SyncDiagnostic.Stage.WORK_DETAIL, 2, 2, SyncDiagnostic.Reason.HttpStatus(503)),
-            result.diagnostic,
-        )
-        assertEquals("第 2/2 项作业：作业详情 HTTP 503", result.diagnostic.displayText())
-        assertEquals(original, storage.encoded)
-        assertEquals(1, storage.writes)
+        val success = storage.open().refresh("local-test-account", { true }, api::fetch) as HomeworkSync.Result.Success
+        val deadlines = success.cache.tasks.map { it.deadline }
+        assertTrue(success.cache.tasks.size == 2)
+        // 读到详情的那项拿到截止时间，被跳过的那项保持未知。
+        assertTrue(deadlines.count { it > 0 } == 1)
+        assertTrue(deadlines.count { it == 0L } == 1)
+        assertTrue(storage.encoded != original)
+        assertEquals(2, storage.writes)
     }
 
     @Test
@@ -366,7 +408,11 @@ class HomeworkSyncTest {
         val json = kotlinx.serialization.json.Json.parseToJsonElement(requireNotNull(storage.encoded))
         val root = json as kotlinx.serialization.json.JsonObject
         val entry = (root.getValue("tasks") as kotlinx.serialization.json.JsonArray).single() as kotlinx.serialization.json.JsonObject
-        assertEquals(setOf("title", "courseName", "deadline", "deadlineText", "reminderId"), entry.keys)
+        // 缓存字段白名单：只允许最小标识集，不得出现页面 URL、query 或正文。
+        assertEquals(
+            setOf("title", "courseName", "deadline", "deadlineText", "reminderId", "status", "remainingMillis"),
+            entry.keys
+        )
         assertTrue(requireNotNull(expect?.reminderId).matches(Regex("[a-f0-9]{64}")))
     }
 
@@ -443,14 +489,13 @@ class HomeworkSyncTest {
                 }
                 "/mooc-ans/android/mtaskmsgspecial" -> {
                     requested += url.queryParameter("taskrefId")
-                    "截止时间：01-01 10:00"
+                    "截止时间：2027-01-01 10:00"
                 }
                 else -> error("Unexpected path")
             }
         }
         val snapshot = api.fetch()
         assertEquals(2, snapshot.courses)
-        // 只为未交作业取详情，已完成的那条不产生请求。
         assertEquals(listOf("1", "7", "8"), requested)
         assertEquals(3, snapshot.tasks.size)
         val sameTitle = snapshot.tasks.filter { it.title == "同名作业" }
@@ -500,10 +545,59 @@ class HomeworkSyncTest {
             else -> error("Unexpected path")
         } }
         val task = api.fetch().tasks.single()
-        // 详情页没有截止日期时保留列表原文，不把倒计时换算成绝对时间。
+        // 详情未提供截止日期时估算时间，但仍展示列表原文。
         assertEquals(0L, task.deadline)
         assertEquals("剩余1天2小时", task.deadlineText)
     }
+
+    @Test
+    fun submittedRowsNeverRequestDetails() = runBlocking {
+        val api = fixtureApi(now) { url -> when (url.encodedPath) {
+            "/mooc-ans/course/phone/courselistdata" -> courses
+            "/work/task-list" -> page(row(1, "已提交", remaining = "剩余18天"), row(2, "已完成", remaining = ""))
+            else -> error("Submitted rows must not request details")
+        } }
+        assertTrue(api.fetch().tasks.isEmpty())
+    }
+
+    @Test
+    fun refreshMergesLocalMarksAndPrunesExpiredOnes() = runBlocking {
+        val storage = TestCache()
+        val account = "local-test-account"
+        fun mark(key: String, deadline: Long) = com.example.homeworkreminder.data.SubmittedMark(
+            HomeworkCache.reminderKey(account, key), key, "课程", deadline, "", now,
+        )
+        val marks = mutableListOf(mark("active", now + 1000), mark("unknown", 0),
+            mark("recent", now - 8L * 86_400_000), mark("stale", now - 184L * 86_400_000))
+        val sync = HomeworkSync({ HomeworkCache.decode(storage.encoded) }, { marks.toList() }, { _, ids ->
+            marks.removeAll { it.reminderId in ids }
+            true
+        }) { cache, _ -> storage.encoded = cache.encode(); true }
+        val task = com.example.homeworkreminder.data.HomeworkTask("active", "20", "课程", "active", "TODO")
+        val result = sync.refresh(account, { true }) { ChaoxingApi.Snapshot(1, listOf(task), now) }
+            as HomeworkSync.Result.Success
+        assertEquals(listOf("active", "unknown", "recent"), result.cache.tasks.map { it.title })
+        assertEquals(listOf("SUBMITTED", "SUBMITTED", "EXPIRED"), result.cache.tasks.map { it.status })
+        assertEquals(listOf("active", "unknown", "recent"), marks.map { it.title })
+    }
+
+    @Test
+    fun omittedPendingSurviveUntilEightDaysOverdue() = runBlocking {
+        val sync = TestCache().open()
+        val account = "local-test-account"
+        fun task(key: String, deadline: Long) =
+            com.example.homeworkreminder.data.HomeworkTask(key, "20", "course", key, "TODO", deadline = deadline)
+        val tasks = listOf(task("one", now), task("two", now), task("unknown", 0))
+        suspend fun refresh(rows: List<com.example.homeworkreminder.data.HomeworkTask>, time: Long) =
+            (sync.refresh(account, { true }) { ChaoxingApi.Snapshot(1, rows, time) }
+                as HomeworkSync.Result.Success).cache.tasks.map { it.title }
+        assertEquals(3, refresh(tasks, now).size)
+        val retained = refresh(tasks.take(2), now)
+        assertEquals(3, retained.size)
+        assertEquals(setOf("one", "two", "unknown"), retained.toSet())
+        assertEquals(listOf("unknown"), refresh(emptyList(), now + 8L * 86_400_000))
+    }
+
 
     @Test
     fun successfulSyncRecordsWhenItWasComplete() = runBlocking {
@@ -518,6 +612,25 @@ class HomeworkSyncTest {
         val success = storage.open().refresh("local-test-account", { true }) { snapshot } as HomeworkSync.Result.Success
         assertEquals(now, success.cache.syncedAtMillis)
         assertEquals(now, storage.open().restore("local-test-account")?.syncedAtMillis)
+    }
+
+    @Test
+    fun refreshDropsUnmarkedHistoryAndPrunesOutOfWindowRows() = runBlocking {
+        val storage = TestCache()
+        val account = "local-test-account"
+        fun task(key: String, status: String, deadline: Long) =
+            com.example.homeworkreminder.data.HomeworkTask(key, "20", "课程", key, status, deadline = deadline)
+        suspend fun refresh(vararg tasks: com.example.homeworkreminder.data.HomeworkTask) =
+            storage.open().refresh(account, { true }) { ChaoxingApi.Snapshot(1, tasks.toList(), now) }
+        val deadline = now + 1000
+        assertTrue(refresh(task("omitted", "GRADED", deadline), task("downgraded", "SUBMITTED", deadline))
+            is HomeworkSync.Result.Success)
+        assertTrue(refresh(task("downgraded", "TODO", 0), task("far", "TODO", now + 184L * 86_400_000),
+            task("stale", "EXPIRED", now - 8L * 86_400_000)) is HomeworkSync.Result.Success)
+        val saved = storage.open().restore(account)!!.tasks.associateBy { it.title }
+        assertEquals(setOf("downgraded"), saved.keys)
+        assertEquals("TODO", saved.getValue("downgraded").status)
+        assertEquals(0L, saved.getValue("downgraded").deadline)
     }
 
     private class TestCache {
