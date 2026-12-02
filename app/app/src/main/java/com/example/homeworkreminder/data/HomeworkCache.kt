@@ -30,6 +30,7 @@ internal data class HomeworkCache(
     fun encode(): String = Json.encodeToString(this)
 
     companion object {
+        private val cacheDecoder = Json { ignoreUnknownKeys = true }
         fun from(account: String, snapshot: ChaoxingApi.Snapshot) = HomeworkCache(
             ownerKey(account), snapshot.courses,
             snapshot.tasks.map { task ->
@@ -42,7 +43,7 @@ internal data class HomeworkCache(
         )
 
         fun decode(value: String?): HomeworkCache? = value?.let {
-            runCatching { Json.decodeFromString<HomeworkCache>(it) }.getOrNull()
+            runCatching { cacheDecoder.decodeFromString<HomeworkCache>(it) }.getOrNull()
         }
 
         fun reminderKey(account: String, taskKey: String): String = ownerKey("reminder\u0000$account\u0000$taskKey")
