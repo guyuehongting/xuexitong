@@ -77,13 +77,11 @@ class HomeworkWebActivity : ComponentActivity() {
             answerGuard = current?.stillCurrent
         }
         setContent {
-            MaterialTheme {
+            HomeworkTheme {
                 BackHandler { back() }
                 Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-                            TextButton(onClick = { finish() }) { Text("返回作业") }
-                        }
+                        WebHeader(if (detailMode) "作业详情" else "官方课程网页", ::finish)
                         navigationNotice?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
                         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                         if (failed) TextButton(onClick = ::retry) { Text(if (detailMode) "重试：打开答题页" else "重试：打开官方课程网页") }

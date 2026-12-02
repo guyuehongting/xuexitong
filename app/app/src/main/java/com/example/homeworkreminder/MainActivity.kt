@@ -17,7 +17,23 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.homeworkreminder.ui.ControlShape
+import com.example.homeworkreminder.ui.HomeworkTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -114,23 +130,10 @@ class MainActivity : ComponentActivity() {
         showingCache = snapshot != null
         cacheAccountUnconfirmed = account == null && snapshot != null
         setContent {
-            MaterialTheme(colorScheme = androidx.compose.material3.lightColorScheme(
-                primary = androidx.compose.ui.graphics.Color(0xFF1E6FE8),
-                primaryContainer = androidx.compose.ui.graphics.Color(0xFFDDEBFF),
-                onPrimaryContainer = androidx.compose.ui.graphics.Color(0xFF123D78),
-                tertiary = androidx.compose.ui.graphics.Color(0xFFB45309),
-                tertiaryContainer = androidx.compose.ui.graphics.Color(0xFFFDF0DC),
-                onTertiaryContainer = androidx.compose.ui.graphics.Color(0xFF4A2603),
-                secondaryContainer = androidx.compose.ui.graphics.Color(0xFFE6EEF9),
-                onSecondaryContainer = androidx.compose.ui.graphics.Color(0xFF1B3A5F),
-                errorContainer = androidx.compose.ui.graphics.Color(0xFFFBE9E7),
-                onErrorContainer = androidx.compose.ui.graphics.Color(0xFF601410),
-                surface = androidx.compose.ui.graphics.Color(0xFFF8FAFE),
-                surfaceContainer = androidx.compose.ui.graphics.Color(0xFFEEF3FA),
-            )) {
+            HomeworkTheme {
                 InAppReminderHost()
                 Surface(Modifier.fillMaxSize()) {
-                    AppRoot(reminderTarget, scheduleEditing, { scheduleEditing = it }, mine = { modifier ->
+                    AppRoot(reminderTarget, scheduleEditing, { scheduleEditing = it }, reminderControls = { ReminderControls(reminders, reminderError) }, mine = { modifier ->
                         MineScreen(reminders, reminderError, modifier)
                     }, schedule = { modifier, onImmersive ->
                         ScheduleScreen(loginExpired, ::login, modifier, onEditingChange = onImmersive)
@@ -149,7 +152,6 @@ class MainActivity : ComponentActivity() {
                             cacheAccountUnconfirmed = cacheAccountUnconfirmed,
                             reminderTarget = reminderTarget,
                             onReminderTargetShown = { reminderTarget = null },
-                            reminderControls = { ReminderControls(reminders, reminderError) },
                         )
                     }
                 }
@@ -410,6 +412,7 @@ private fun AppRoot(
     reminderTarget: String?,
     immersive: Boolean,
     onImmersiveChange: (Boolean) -> Unit,
+    reminderControls: @Composable () -> Unit,
     mine: @Composable (Modifier) -> Unit,
     schedule: @Composable (Modifier, (Boolean) -> Unit) -> Unit,
     homework: @Composable (Modifier) -> Unit,
@@ -426,10 +429,28 @@ private fun AppRoot(
     Scaffold(
         modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
         topBar = {
-            if (!immersive) TabRow(selectedTabIndex = tab) {
-                Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("作业") })
-                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("课表") })
-                Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("我的") })
+            if (!immersive) Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("作业提醒", Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    reminderControls()
+                }
+                Row(Modifier.fillMaxWidth().padding(bottom = 8.dp).selectableGroup()) {
+                    listOf("作业", "课表", "我的").forEachIndexed { index, title ->
+                        val selected = tab == index
+                        val colors = MaterialTheme.colorScheme
+                        val surface = if (isSystemInDarkTheme()) colors.surfaceContainerHigh else colors.surfaceContainerLow
+                        Tab(
+                            selected = selected,
+                            onClick = { tab = index },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).clip(ControlShape)
+                                .background(if (selected) surface else Color.Transparent)
+                                .then(if (selected) Modifier.border(BorderStroke(1.dp, colors.outlineVariant), ControlShape) else Modifier),
+                            selectedContentColor = colors.onPrimaryContainer,
+                            unselectedContentColor = colors.onSurfaceVariant,
+                            text = { Text(title) },
+                        )
+                    }
+                }
             }
         },
     ) { insets ->
