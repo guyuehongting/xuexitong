@@ -1,7 +1,12 @@
 package com.example.homeworkreminder.ui
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
-import android.webkit.WebSettings
+import android.os.Environment
+import android.provider.DocumentsContract
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -13,23 +18,49 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.example.homeworkreminder.net.ChaoxingScheduleApi
-import com.example.homeworkreminder.net.HttpStatusFailure
-import com.example.homeworkreminder.net.LoginRequired
-import com.example.homeworkreminder.net.UnrecognizedPage
-import com.example.homeworkreminder.net.currentAccount
 import com.example.homeworkreminder.schedule.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 import java.time.LocalDateTime
 
 private const val XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+/** 成都大学官方入口：VPN 门户；登录后进数智教务「我的课表 → 打印」导出 Excel。 */
+private const val CDU_PORTAL_URL = "https://vpn.cdu.edu.cn/portal/#!/login"
+private const val EXTERNAL_STORAGE_PROVIDER = "com.android.externalstorage.documents"
 // 输入里的控制字符会被清掉，所以这两个分隔符不会出现在存档里。
 private const val CELL_SEPARATOR = "\u0002"
 private const val FIELD_SEPARATOR = "\u0001"
 
-/** 整周草稿；空表示不在编辑模式。转屏后草稿仍在，退出时不会留下隐藏 tab 的状态。 */
+/**
+ * 下载目录在 DocumentsUI 里的 document id（通常是 `primary:Download`）。
+ * 平台只把它当定位提示，取不到或对不上就返回 null，选择器照常打开。
+ */
+internal fun downloadFolderDocumentId(storageRoot: String, downloadPath: String): String? {
+    val root = storageRoot.trimEnd('/')
+    val download = downloadPath.trimEnd('/')
+    if (root.isEmpty() || !download.startsWith("$root/")) return null
+    val relative = download.removePrefix("$root/").trim('/')
+    return relative.takeIf { it.isNotEmpty() }?.let { "primary:$it" }
+}
+
+@Suppress("DEPRECATION")
+private fun downloadFolderUri(): Uri? = runCatching {
+    val storage = Environment.getExternalStorageDirectory()
+    val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+    val id = downloadFolderDocumentId(storage.absolutePath, downloads.absolutePath) ?: return@runCatching null
+    DocumentsContract.buildDocumentUri(EXTERNAL_STORAGE_PROVIDER, id)
+}.getOrNull()
+
+/** 「选课表文件」选择器：仍只收任意类型（MIME 通配），额外把下载目录作为初始位置建议。 */
+private class OpenScheduleDocument : ActivityResultContracts.OpenDocument() {
+    override fun createIntent(context: Context, input: Array<String>): Intent =
+        super.createIntent(context, input).apply {
+            downloadFolderUri()?.let { putExtra(DocumentsContract.EXTRA_INITIAL_URI, it) }
+        }
+}
+
 private val weekDraftSaver: Saver<List<WeeklyCellEdit>?, String> = Saver(
     save = { draft ->
         if (draft == null) "0" else "1" + draft.joinToString(CELL_SEPARATOR) { cell ->
@@ -57,7 +88,6 @@ private val weekDraftSaver: Saver<List<WeeklyCellEdit>?, String> = Saver(
 
 @Composable
 fun ScheduleScreen(
-    signedIn: Boolean,
     loginExpired: Boolean,
     onLogin: () -> Unit,
     modifier: Modifier = Modifier,
@@ -89,6 +119,12 @@ fun ScheduleScreen(
     var editNotice by rememberSaveable { mutableStateOf<String?>(null) }
     var discardAsk by remember { mutableStateOf(false) }
     var cellTarget by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var tutorial by remember { mutableStateOf(false) }
+    var calibration by remember { mutableStateOf<ScheduleSource?>(null) }
+    var manualImport by remember { mutableStateOf(false) }
+    var calibrationError by remember { mutableStateOf<String?>(null) }
+    var calibrating by remember { mutableStateOf(false) }
+    var textScale by remember { mutableFloatStateOf(repo.gridTextScale()) }
 
     LaunchedEffect(selected, selectedWeek) {
         editsReady = false
@@ -105,11 +141,64 @@ fun ScheduleScreen(
         }
     }
 
+    fun openCduPortal() {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(CDU_PORTAL_URL)))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(context, "没有找到可打开网页的浏览器，请安装或用系统浏览器打开。", Toast.LENGTH_LONG).show()
+        }
+    }
+
     fun choose(source: ScheduleSource) {
-        selectedId = source.id
-        week = source.review.currentWeek()
+        if (operation != null) return
+        operation = "正在保存课表选择…"
         error = null
         exported = null
+        scope.launch {
+            try {
+                repo.rememberSource(source.id)
+                selectedId = source.id
+                week = source.review.currentWeek()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                error = "未能保存当前课表选择。"
+            } finally {
+                operation = null
+            }
+        }
+    }
+
+    /** 用本地今天 + 用户确认的周次/星期回推第 1 周周一，并随课表保存。 */
+    fun applyCalibration(source: ScheduleSource, today: LocalDate, weekNumber: Int, dayOfWeek: Int) {
+        if (calibrating) return
+        calibrationError = null
+        val start = WeekCalibration.termStart(today, weekNumber, dayOfWeek)
+        calibrating = true
+        scope.launch {
+            try {
+                val updated = repo.calibrate(source, start)
+                sources = sources.filterNot { it.id == updated.id } + updated
+                selectedId = updated.id
+                week = weekNumber
+                exported = null
+                calibration = null
+                error = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                calibrationError = "未能保存，原课表和校准未更改。请重试。"
+            } finally {
+                calibrating = false
+            }
+        }
+    }
+
+    fun changeTextScale(delta: Float) {
+        val next = nextGridTextScale(textScale, delta)
+        if (next == textScale) return
+        textScale = next
+        scope.launch { repo.rememberGridTextScale(next) }
     }
 
     fun exitEdit() {
@@ -162,63 +251,32 @@ fun ScheduleScreen(
         operation = "正在读取本地课表…"
         try {
             sources = repo.sources()
+            val remembered = repo.rememberedSourceId()
+            val restored = sources.firstOrNull { it.id == remembered }
+                ?: sources.firstOrNull { it.imported }
+                ?: sources.firstOrNull()
+            if (selectedId != restored?.id) week = 0
+            selectedId = restored?.id ?: "built-in"
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            error = "未能读取本地课表，请重试或手动导入。"
+            error = "未能读取本地课表，请重试或选择课表文件。"
         } finally {
             loadingSources = false
             operation = null
         }
     }
 
-    var onlineNotice by remember { mutableStateOf<String?>(null) }
-    var onlineLoginExpired by remember(signedIn, loginExpired) { mutableStateOf(false) }
-
-    fun importOnline() {
-        if (operation != null || pendingId != null || editSaving || !signedIn || loginExpired || onlineLoginExpired) return
-        operation = "正在读取学习通课表…"
-        error = null
-        exported = null
-        onlineNotice = null
-        scope.launch {
-            try {
-                val account = currentAccount() ?: throw LoginRequired()
-                val review = ChaoxingScheduleApi(WebSettings.getDefaultUserAgent(context)).fetchOnce { progress ->
-                    operation = "正在读取学习通课表 · 第 ${progress.week}/${progress.totalWeeks} 周"
-                }
-                if (currentAccount() != account) throw LoginRequired()
-                val imported = repo.saveOnlineSnapshot(account, review)
-                sources = sources.filterNot { it.id == imported.id } + imported
-                choose(imported)
-                onlineNotice = "已保存 ${review.totalWeeks} 周、${review.records.size} 条课次，可离线查看。"
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: LoginRequired) {
-                onlineLoginExpired = true
-                error = "学习通登录已失效或发生变更。请重新登录，已有课表未改动。"
-            } catch (_: UnrecognizedPage) {
-                error = "学习通没有返回完整、可显示的课表，已有课表未改动。"
-            } catch (e: HttpStatusFailure) {
-                error = if (e.code == 403 || e.code == 429) "学习通限制了本次读取，已有课表未改动。"
-                else "学习通暂时无法读取，已有课表未改动。"
-            } catch (_: Exception) {
-                error = "未能完整读取或保存学习通课表，已有课表未改动。"
-            } finally {
-                operation = null
-            }
-        }
-    }
-
-    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val open = rememberLauncherForActivityResult(OpenScheduleDocument()) { uri ->
         if (uri != null) scope.launch {
             operation = "正在读取并核对课表…"
             error = null
             exported = null
             try {
-                val imported = repo.importDocument(uri, sources.firstOrNull { !it.imported }?.review)
-                sources = (sources.filterNot { it.id == imported.id } + imported)
-                choose(imported)
+                val imported = repo.readManualImport(uri)
+                manualImport = true
+                calibrationError = null
+                calibration = imported
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ScheduleImportError) {
@@ -292,6 +350,7 @@ fun ScheduleScreen(
                 review, active, selectedWeek, now, Modifier.weight(1f),
                 onCellEdit = { day, period -> if (!editSaving) cellTarget = day to period },
                 cellEdits = shownEdits,
+                textScale = textScale,
                 controls = {},
             )
         }
@@ -305,13 +364,12 @@ fun ScheduleScreen(
                 review, active, selectedWeek, now, Modifier.weight(1f),
                 onCellEdit = null,
                 cellEdits = edits,
+                textScale = textScale,
                 controls = {
                     ScheduleControls(
                         sources = sources,
                         selected = selected,
-                        signedIn = signedIn,
-                        loginExpired = loginExpired || onlineLoginExpired,
-                        onlineNotice = onlineNotice,
+                        loginExpired = loginExpired,
                         busy = busy,
                         editsReady = editsReady,
                         hasEdits = edits.isNotEmpty(),
@@ -340,7 +398,6 @@ fun ScheduleScreen(
                             }
                         },
                         onImport = { open.launch(arrayOf("*/*")) },
-                        onImportOnline = ::importOnline,
                         onExportOrReload = {
                             if (selected == null) {
                                 error = null
@@ -351,13 +408,18 @@ fun ScheduleScreen(
                                 save.launch(selected.review.exportName(selectedWeek))
                             }
                         },
-                        onLogin = {
-                            onlineLoginExpired = false
-                            onLogin()
+                        onOpenCduPortal = ::openCduPortal,
+                        onTutorial = { tutorial = true },
+                        onCalibrate = {
+                            manualImport = false
+                            calibrationError = null
+                            calibration = selected
                         },
+                        onLogin = onLogin,
                     )
                 },
             )
+            if (review != null) GridTextToolbar(textScale, !busy) { changeTextScale(it) }
         }
     }
 
@@ -395,4 +457,25 @@ fun ScheduleScreen(
             },
         )
     }
+
+    calibration?.let { source ->
+        WeekCalibrationDialog(
+            term = source.review.term,
+            totalWeeks = source.review.totalWeeks,
+            initialWeek = WeekCalibration.defaultWeek(
+                (sources.firstOrNull { it.id == source.id }?.review?.termStart ?: source.review.termStart)
+                    ?.let { runCatching { LocalDate.parse(it) }.getOrNull() },
+                today, source.review.totalWeeks,
+            ),
+            initialDayOfWeek = WeekCalibration.dayOfWeek(today),
+            saving = calibrating,
+            today = today,
+            onDismiss = { if (!calibrating) calibration = null },
+            importing = manualImport,
+            error = calibrationError,
+            onConfirm = { weekNumber, dayOfWeek -> applyCalibration(source, today, weekNumber, dayOfWeek) },
+        )
+    }
+
+    if (tutorial) ScheduleTutorialDialog { tutorial = false }
 }

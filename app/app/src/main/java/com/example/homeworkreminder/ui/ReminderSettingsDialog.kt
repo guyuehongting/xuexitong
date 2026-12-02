@@ -9,6 +9,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -29,12 +30,17 @@ import com.example.homeworkreminder.reminder.DEBUG_OFFSETS
 import com.example.homeworkreminder.reminder.DEBUG_TEST_DURATION_MS
 import com.example.homeworkreminder.reminder.MINUTE_MS
 import com.example.homeworkreminder.reminder.MAX_OFFSET_MINUTES
+import com.example.homeworkreminder.reminder.InAppReminderSettings
 import com.example.homeworkreminder.reminder.ReminderSettings
 import com.example.homeworkreminder.reminder.formatOffset
 
 @Composable
 internal fun ReminderSettingsDialog(
     settings: ReminderSettings,
+    inApp: InAppReminderSettings,
+    onInAppEnable: (Boolean) -> Unit,
+    onFollow: (Boolean) -> Unit,
+    onSeparateOffset: (Int, Boolean) -> Unit,
     notificationsAllowed: Boolean,
     onClose: () -> Unit,
     onEnable: (Boolean) -> Unit,
@@ -56,7 +62,7 @@ internal fun ReminderSettingsDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("启用截止提醒", modifier = Modifier.weight(1f))
+                    Text("通知栏提醒", modifier = Modifier.weight(1f))
                     Switch(checked = settings.enabled, enabled = !busy, onCheckedChange = onEnable)
                 }
                 Text("提醒以最后一次完整同步的作业为准。通知由系统后台调度，省电时可能延迟；关闭后取消待发提醒。", style = MaterialTheme.typography.bodySmall)
@@ -65,7 +71,7 @@ internal fun ReminderSettingsDialog(
                     TextButton(onClick = onNotifications) { Text("打开系统通知设置") }
                 }
                 HorizontalDivider()
-                Text("提前提醒档位", style = MaterialTheme.typography.titleSmall)
+                Text("通知栏提前档位", style = MaterialTheme.typography.titleSmall)
                 if (settings.offsets.isEmpty()) Text("还没有档位")
                 settings.offsets.sortedDescending().forEach { offset ->
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -79,6 +85,38 @@ internal fun ReminderSettingsDialog(
                     singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 )
                 TextButton(enabled = minutes != null && !busy, onClick = { minutes?.let(onAdd); input = "" }) { Text("添加档位") }
+                HorizontalDivider()
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("应用内提醒", Modifier.weight(1f))
+                    Switch(checked = inApp.enabled, enabled = !busy, onCheckedChange = onInAppEnable)
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("同步通知栏档位", Modifier.weight(1f))
+                    Checkbox(checked = inApp.followsNotifications, enabled = !busy, onCheckedChange = onFollow)
+                }
+                val appOffsets = inApp.offsets(settings)
+                if (inApp.followsNotifications) {
+                    Text(appOffsets.sortedDescending().joinToString("、") { formatOffset(it) }.ifEmpty { "还没有档位" })
+                } else {
+                    var appInput by rememberSaveable { mutableStateOf("") }
+                    val appMinutes = appInput.toIntOrNull()?.takeIf { it in 1..MAX_OFFSET_MINUTES && it !in appOffsets }
+                    if (appOffsets.isEmpty()) Text("还没有档位")
+                    appOffsets.sortedDescending().forEach { offset ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("提前 ${formatOffset(offset)}", Modifier.weight(1f))
+                            TextButton(onClick = { onSeparateOffset(offset, false) }, enabled = !busy) { Text("移除") }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = appInput, onValueChange = { appInput = it.filter(Char::isDigit).take(5) },
+                        modifier = Modifier.fillMaxWidth(), label = { Text("应用内提前分钟数") },
+                        singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                    TextButton(enabled = appMinutes != null && !busy, onClick = {
+                        appMinutes?.let { onSeparateOffset(it, true) }
+                        appInput = ""
+                    }) { Text("添加应用内档位") }
+                }
                 HorizontalDivider()
                 TextButton(onClick = { help = !help }) { Text("后台提醒引导") }
                 if (help) {

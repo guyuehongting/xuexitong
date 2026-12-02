@@ -14,10 +14,16 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
+import java.time.LocalDate
 
 class ScheduleRepository(private val context: Context) {
     private val json = Json { ignoreUnknownKeys = true }
     private val imports get() = File(context.filesDir, "schedule-imports")
+    private val prefs get() = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val catalog get() = AtomicFile(File(context.filesDir, "schedule-catalog.json"))
+    private fun readCatalog() = readStored(catalog)?.let { json.decodeFromString<ScheduleCatalog>(it) } ?: ScheduleCatalog()
+    private fun writeCatalog(value: ScheduleCatalog) =
+        writeAtomically(catalog, json.encodeToString(ScheduleCatalog.serializer(), value))
 
     internal suspend fun readAdjustment(source: ScheduleSource, week: Int): WeeklyAdjustment? = withContext(Dispatchers.IO) {
         readStored(adjustmentFile(source, week))
@@ -82,7 +88,7 @@ class ScheduleRepository(private val context: Context) {
     private data class AdjustmentRecord(val adjustment: WeeklyAdjustment?)
 
     internal suspend fun sources(): List<ScheduleSource> = withContext(Dispatchers.IO) {
-        val builtIn = context.assets.open("schedule.json").bufferedReader().use { ScheduleImport.fromJson(it.readText()) }
+        val builtIn = runCatching { context.assets.open("schedule.json").bufferedReader().use { ScheduleImport.fromJson(it.readText()) } }
         val keys = imports.listFiles().orEmpty().map { it.name.substringBefore('.') }.distinct()
             .filter { it.matches(Regex("[0-9a-f]{64}")) && (File(imports, "$it.json").exists() || File(imports, "$it.json.bak").exists()) }
         val local = keys.mapNotNull { key ->
@@ -93,37 +99,46 @@ class ScheduleRepository(private val context: Context) {
                 }
                 }
             }.getOrNull()
-        }.sortedWith(compareByDescending<ScheduleSource> { it.review.term }.thenBy { it.label }.thenBy { it.id })
-        listOf(ScheduleSource("内置课表", builtIn)) + local
+        }
+        val saved = synchronized(catalogLock) { readCatalog() }
+        val stored = (local.associateBy { it.id } + saved.sources).values
+            .sortedWith(compareByDescending<ScheduleSource> { it.review.term }.thenBy { it.label }.thenBy { it.id })
+        val bundled = builtIn.getOrNull()
+        if (bundled != null) listOf(ScheduleSource("内置课表", bundled)) + stored
+        else if (stored.isNotEmpty()) stored else throw builtIn.exceptionOrNull()!!
     }
 
-    internal suspend fun saveOnlineSnapshot(account: String, review: ScheduleReview): ScheduleSource = withContext(Dispatchers.IO) {
-        val id = MessageDigest.getInstance("SHA-256")
-            .digest(("online:$account:${review.term}").toByteArray())
-            .joinToString("") { "%02x".format(it) }
-        val source = ScheduleSource("学习通在线课表", review, imported = true, id = id)
-        if (!imports.isDirectory && !imports.mkdirs()) throw IOException("无法保存在线课表。")
-        writeAtomically(AtomicFile(File(imports, "$id.json")), json.encodeToString(ScheduleSource.serializer(), source))
-        source
-    }
-
-    internal suspend fun importDocument(uri: Uri, reference: ScheduleReview?): ScheduleSource = withContext(Dispatchers.IO) {
+    internal suspend fun readManualImport(uri: Uri): ScheduleSource = withContext(Dispatchers.IO) {
         val bytes = context.contentResolver.openInputStream(uri)?.use(::readScheduleBytes)
             ?: throw IOException("无法打开所选文件。")
-        val review = ScheduleImport.decode(bytes, reference)
+        val review = ScheduleImport.decode(bytes)
         val id = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-        val source = ScheduleSource(displayName(uri) ?: "导入文件", review, imported = true, id = id)
-        if (!imports.isDirectory && !imports.mkdirs()) throw IOException("无法保存导入结果。")
-        val file = AtomicFile(File(imports, "$id.json"))
-        val output = file.startWrite()
-        try {
-            output.write(json.encodeToString(ScheduleSource.serializer(), source).toByteArray())
-            file.finishWrite(output)
-        } catch (e: IOException) {
-            file.failWrite(output)
-            throw e
-        }
-        source
+        ScheduleSource(displayName(uri) ?: "导入文件", review, imported = true, id = id)
+    }
+
+    /** 保存开学日期（第 1 周周一）。内置课表已带日期，不在这里改。 */
+    internal suspend fun calibrate(source: ScheduleSource, termStart: LocalDate): ScheduleSource = withContext(Dispatchers.IO) {
+        require(source.imported && source.id != "built-in")
+        val updated = source.copy(review = source.review.copy(termStart = termStart.toString()))
+        synchronized(catalogLock) { writeCatalog(readCatalog().selectCalibrated(updated)) }
+        updated
+    }
+
+    /** 上次选中的课表来源；完全退出再进也沿用。 */
+    internal suspend fun rememberedSourceId(): String? = withContext(Dispatchers.IO) {
+        synchronized(catalogLock) { readCatalog().selectedId ?: prefs.getString(KEY_SELECTED_SOURCE, null) }
+    }
+
+    internal suspend fun rememberSource(id: String) = withContext(Dispatchers.IO) {
+        synchronized(catalogLock) { writeCatalog(readCatalog().copy(selectedId = id)) }
+    }
+
+    /** 课表格内字号倍率（0.8–1.5），浏览时一键放大/缩小用。 */
+    internal fun gridTextScale(): Float = prefs.getFloat(KEY_TEXT_SCALE, 1f).coerceIn(MIN_TEXT_SCALE, MAX_TEXT_SCALE)
+
+    internal suspend fun rememberGridTextScale(scale: Float) = withContext(Dispatchers.IO) {
+        prefs.edit().putFloat(KEY_TEXT_SCALE, scale.coerceIn(MIN_TEXT_SCALE, MAX_TEXT_SCALE)).commit()
+        Unit
     }
 
     internal suspend fun exportDocument(uri: Uri, source: ScheduleSource, week: Int): String =
@@ -163,8 +178,22 @@ class ScheduleRepository(private val context: Context) {
 @Serializable
 internal data class ScheduleSource(val label: String, val review: ScheduleReview, val imported: Boolean = false, val id: String = "built-in")
 
+@Serializable
+internal data class ScheduleCatalog(
+    val sources: Map<String, ScheduleSource> = emptyMap(),
+    val selectedId: String? = null,
+) {
+    fun selectCalibrated(source: ScheduleSource) = ScheduleCatalog(sources + (source.id to source), source.id)
+}
+
+private val catalogLock = Any()
 private const val EDITS = "schedule-week-edits"
 private const val ADJUSTMENTS = "schedule-week-adjustments"
+private const val PREFS = "schedule_prefs"
+private const val KEY_SELECTED_SOURCE = "selected_source"
+private const val KEY_TEXT_SCALE = "grid_text_scale"
+internal const val MIN_TEXT_SCALE = 0.8f
+internal const val MAX_TEXT_SCALE = 1.5f
 
 private fun readScheduleBytes(input: InputStream): ByteArray {
     val out = ByteArrayOutputStream()

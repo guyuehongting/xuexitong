@@ -40,6 +40,13 @@ internal class ReminderRuntime private constructor(private val context: Applicat
     private val work by lazy { WorkManager.getInstance(context) }
     private val notifications = context.getSystemService(NotificationManager::class.java)
     val states get() = store.states
+    val inAppSettings get() = store.inAppSettings
+
+    suspend fun setInAppSettings(update: (InAppReminderSettings, ReminderSettings) -> InAppReminderSettings) =
+        reminderOperation { store.updateInApp(update) }
+
+    suspend fun claimInApp(cache: HomeworkCache, owner: String, eligible: () -> Boolean) =
+        reminderOperation { store.claimInApp(cache, owner, clock, eligible) }
 
     fun notificationsAllowed(): Boolean = NotificationManagerCompat.from(context).areNotificationsEnabled()
 

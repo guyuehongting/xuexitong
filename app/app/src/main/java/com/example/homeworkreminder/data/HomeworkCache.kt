@@ -35,7 +35,7 @@ internal data class HomeworkCache(
             snapshot.tasks.map { task ->
                 Entry(
                     task.title, task.courseName.ifBlank { "课程 ${task.courseId}" }, task.deadline, task.deadlineText,
-                    reminderId = ownerKey("reminder\u0000$account\u0000${task.key}"),
+                    reminderId = reminderKey(account, task.key),
                 )
             },
             syncedAtMillis = snapshot.syncedAtMillis.takeIf { it > 0 },
@@ -44,6 +44,8 @@ internal data class HomeworkCache(
         fun decode(value: String?): HomeworkCache? = value?.let {
             runCatching { Json.decodeFromString<HomeworkCache>(it) }.getOrNull()
         }
+
+        fun reminderKey(account: String, taskKey: String): String = ownerKey("reminder\u0000$account\u0000$taskKey")
 
         fun ownerKey(account: String): String = MessageDigest.getInstance("SHA-256")
             .digest(account.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
