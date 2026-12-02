@@ -56,7 +56,7 @@ internal fun ScheduleControls(
         if (review != null) {
             Text("本周", style = typography.titleMedium)
             FilledTonalButton(onClick = onAdjust, enabled = !busy && editsReady,
-                modifier = Modifier.heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp)) { Text(if (hasEdits) "继续编辑本周课表" else "本周单次调课") }
+                modifier = Modifier.heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp)) { Text(if (hasEdits) "继续编辑" else "编辑本周") }
             if (hasEdits) {
                 Column {
                     Text("本周已编辑", style = typography.bodySmall, color = secondary)
@@ -64,6 +64,7 @@ internal fun ScheduleControls(
                         modifier = Modifier.heightIn(min = 48.dp)) { Text("撤销本周编辑") }
                 }
             }
+            Text("显示", style = typography.titleMedium)
             GridTextToolbar(textScale, !busy, onTextScale)
             if (!hasCourses) {
                 StatusText(if (review.placed == 0) "没有可预览的课程。可重新导入，或导出明细核对。" else "本周没有排课，可直接编辑空格。", false)
@@ -246,7 +247,7 @@ private fun ReviewSummary(review: ScheduleReview) {
 }
 
 /**
- * 课表底部的格内字号一键调整：按 10% 一档增减，持久化到本机；
+ * 数据管理里的格内字号一键调整：按 10% 一档增减，持久化到本机；
  * 具体每格仍会按卡片高度自适应，不强制放大到溢出。
  */
 @Composable

@@ -5,6 +5,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -306,9 +308,9 @@ private fun summaryCaption(snapshot: HomeworkCache?, now: Long, showingCache: Bo
     val syncedAt = snapshot.syncedAtMillis ?: return "${snapshot.courses} 门课程 · 同步时间未知"
     val stamp = HtmlParsers.formatTime(syncedAt)
     val day = HtmlParsers.formatTime(now).substring(0, 10)
-    val whenText = if (stamp.startsWith(day)) "今天 ${stamp.substring(11)}" else stamp.substring(5)
+    val whenText = if (stamp.startsWith(day)) stamp.substring(11) else stamp.substring(5)
     return if (showingCache) "${snapshot.courses} 门课程 · 上次同步 $whenText"
-    else "${snapshot.courses} 门课程 · $whenText 已同步"
+    else "${snapshot.courses} 门课程 · $whenText 更新"
 }
 
 @Composable
@@ -350,9 +352,9 @@ private fun HomeworkNotice(
             action = if (signedIn) onSync else onLogin
         }
         error != null -> {
-            container = MaterialTheme.colorScheme.secondaryContainer
-            content = MaterialTheme.colorScheme.onSecondaryContainer
-            icon = Icons.Outlined.Info
+            container = MaterialTheme.colorScheme.errorContainer
+            content = MaterialTheme.colorScheme.onErrorContainer
+            icon = Icons.Outlined.Warning
             title = "同步未完成，仍显示上次完整结果"
             actionLabel = if (signedIn) "重试" else "重新登录"
             action = if (signedIn) onSync else onLogin
@@ -588,7 +590,7 @@ private fun HomeworkEmpty(
 ) {
     val firstRun = snapshot == null
     Column(
-        modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 64.dp),
+        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 32.dp, vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {

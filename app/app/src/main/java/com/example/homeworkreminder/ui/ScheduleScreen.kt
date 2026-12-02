@@ -390,60 +390,60 @@ fun ScheduleScreen(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                    ScheduleControls(
-                        textScale = textScale,
-                        onTextScale = ::changeTextScale,
-                        sources = sources,
-                        selected = selected,
-                        loginExpired = loginExpired,
-                        busy = busy,
-                        editsReady = editsReady,
-                        hasEdits = edits.isNotEmpty(),
-                        hasCourses = active.isNotEmpty(),
-                        error = error,
-                        exported = exported,
-                        operation = operation,
-                        onSelectSource = ::choose,
-                        onAdjust = ::startEdit,
-                        onUndo = {
-                            if (selected != null && editsReady && !busy) {
-                                editSaving = true
-                                scope.launch {
-                                    try {
-                                        repo.saveWeekEdits(selected, selectedWeek, emptyList())
-                                        edits = emptyList()
-                                        error = null
-                                    } catch (cancelled: CancellationException) {
-                                        throw cancelled
-                                    } catch (_: Exception) {
-                                        error = "未能撤销本周编辑，请重试。"
-                                    } finally {
-                                        editSaving = false
-                                    }
+                ScheduleControls(
+                    textScale = textScale,
+                    onTextScale = ::changeTextScale,
+                    sources = sources,
+                    selected = selected,
+                    loginExpired = loginExpired,
+                    busy = busy,
+                    editsReady = editsReady,
+                    hasEdits = edits.isNotEmpty(),
+                    hasCourses = active.isNotEmpty(),
+                    error = error,
+                    exported = exported,
+                    operation = operation,
+                    onSelectSource = ::choose,
+                    onAdjust = ::startEdit,
+                    onUndo = {
+                        if (selected != null && editsReady && !busy) {
+                            editSaving = true
+                            scope.launch {
+                                try {
+                                    repo.saveWeekEdits(selected, selectedWeek, emptyList())
+                                    edits = emptyList()
+                                    error = null
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    error = "未能撤销本周编辑，请重试。"
+                                } finally {
+                                    editSaving = false
                                 }
                             }
-                        },
-                        onImport = { open.launch(arrayOf("*/*")) },
-                        onExportOrReload = {
-                            if (selected == null) {
-                                error = null
-                                request++
-                            } else {
-                                pendingId = selected.id
-                                pendingWeek = selectedWeek
-                                save.launch(selected.review.exportName(selectedWeek))
-                            }
-                        },
-                        onOpenCduPortal = ::openCduPortal,
-                        onTutorial = { management = false; tutorial = true },
-                        onCalibrate = {
-                            management = false
-                            manualImport = false
-                            calibrationError = null
-                            calibration = selected
-                        },
-                        onLogin = onLogin,
-                    )
+                        }
+                    },
+                    onImport = { open.launch(arrayOf("*/*")) },
+                    onExportOrReload = {
+                        if (selected == null) {
+                            error = null
+                            request++
+                        } else {
+                            pendingId = selected.id
+                            pendingWeek = selectedWeek
+                            save.launch(selected.review.exportName(selectedWeek))
+                        }
+                    },
+                    onOpenCduPortal = ::openCduPortal,
+                    onTutorial = { management = false; tutorial = true },
+                    onCalibrate = {
+                        management = false
+                        manualImport = false
+                        calibrationError = null
+                        calibration = selected
+                    },
+                    onLogin = onLogin,
+                )
             }
         }
     }
