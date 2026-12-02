@@ -11,7 +11,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
+import androidx.compose.material3.Surface
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -41,16 +42,16 @@ internal fun MineScreen(runtime: ReminderRuntime, reminderError: String?, modifi
     ) {
         Column(Modifier.widthIn(max = 600.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(20.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("作业提醒", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
-                Text("私测版 · 非学习通官方应用", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("我的", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+                Text("管理提醒，以及应用与隐私信息", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             MineSection("提醒") {
                 ReminderControls(runtime, reminderError) { open ->
-                    MineRow("截止提醒设置", "管理系统通知和应用内提醒", onClick = open)
+                    MineRow("截止提醒设置", "通知栏与应用内提醒", onClick = open)
                 }
             }
             MineSection("关于") {
-                MineRow("应用版本", "${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）")
+                MineRow("应用版本", value = "${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）")
                 for (document in MineDocument.entries) {
                     HorizontalDivider()
                     MineRow(document.title, onClick = { documentName = document.name })
@@ -82,16 +83,23 @@ private fun MineSection(title: String, content: @Composable () -> Unit) {
             title, Modifier.padding(horizontal = 4.dp).semantics { heading() },
             style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Card(Modifier.fillMaxWidth()) { content() }
+        Surface(Modifier.fillMaxWidth(), shape = CardShape, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Column { content() }
+        }
     }
 }
 
 @Composable
-private fun MineRow(title: String, summary: String? = null, onClick: (() -> Unit)? = null) {
+private fun MineRow(title: String, summary: String? = null, value: String? = null, onClick: (() -> Unit)? = null) {
     ListItem(
         headlineContent = { Text(title) },
         supportingContent = summary?.let { { Text(it) } },
-        trailingContent = onClick?.let { { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) } },
+        trailingContent = when {
+            value != null -> ({ Text(value) })
+            onClick != null -> ({ Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) })
+            else -> null
+        },
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         modifier = if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier,
     )
 }
