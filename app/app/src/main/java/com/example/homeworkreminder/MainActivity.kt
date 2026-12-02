@@ -17,8 +17,17 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.List
+import androidx.compose.material.icons.outlined.DateRange
+import androidx.compose.material.icons.outlined.Person
+import com.example.homeworkreminder.ui.HomeworkTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -156,20 +165,7 @@ class MainActivity : ComponentActivity() {
             syncHomework()
         }
         setContent {
-            MaterialTheme(colorScheme = androidx.compose.material3.lightColorScheme(
-                primary = androidx.compose.ui.graphics.Color(0xFF1E6FE8),
-                primaryContainer = androidx.compose.ui.graphics.Color(0xFFDDEBFF),
-                onPrimaryContainer = androidx.compose.ui.graphics.Color(0xFF123D78),
-                tertiary = androidx.compose.ui.graphics.Color(0xFFB45309),
-                tertiaryContainer = androidx.compose.ui.graphics.Color(0xFFFDF0DC),
-                onTertiaryContainer = androidx.compose.ui.graphics.Color(0xFF4A2603),
-                secondaryContainer = androidx.compose.ui.graphics.Color(0xFFE6EEF9),
-                onSecondaryContainer = androidx.compose.ui.graphics.Color(0xFF1B3A5F),
-                errorContainer = androidx.compose.ui.graphics.Color(0xFFFBE9E7),
-                onErrorContainer = androidx.compose.ui.graphics.Color(0xFF601410),
-                surface = androidx.compose.ui.graphics.Color(0xFFF8FAFE),
-                surfaceContainer = androidx.compose.ui.graphics.Color(0xFFEEF3FA),
-            )) {
+            HomeworkTheme {
                 InAppReminderHost()
                 Surface(Modifier.fillMaxSize()) {
                     AppRoot(reminderTarget, scheduleEditing, { scheduleEditing = it }, dot = { openList ->
@@ -670,11 +666,26 @@ private fun AppRoot(
     LaunchedEffect(tab) { if (tab != 1) onImmersiveChange(false) }
     Scaffold(
         modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
-        topBar = {
-            if (!immersive) TabRow(selectedTabIndex = tab) {
-                Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("作业") })
-                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("课表") })
-                Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("我的") })
+        bottomBar = {
+            if (!immersive) Column {
+                val colors = MaterialTheme.colorScheme
+                HorizontalDivider(color = colors.outlineVariant)
+                NavigationBar(containerColor = colors.surface) {
+                    listOf("作业" to Icons.Outlined.List, "课表" to Icons.Outlined.DateRange,
+                        "我的" to Icons.Outlined.Person).forEachIndexed { index, (label, icon) ->
+                        NavigationBarItem(
+                            selected = tab == index,
+                            onClick = { tab = index },
+                            icon = { Icon(icon, contentDescription = null) },
+                            label = { Text(label) },
+                            colors = NavigationBarItemDefaults.colors(
+                                indicatorColor = colors.primaryContainer,
+                                selectedIconColor = colors.primary,
+                                selectedTextColor = colors.primary,
+                            ),
+                        )
+                    }
+                }
             }
         },
     ) { insets ->
