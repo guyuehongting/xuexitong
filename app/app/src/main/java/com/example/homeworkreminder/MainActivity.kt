@@ -444,10 +444,10 @@ private fun AppRoot(
                             onClick = { tab = index },
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp).clip(ControlShape)
                                 .background(if (selected) surface else Color.Transparent)
-                                .then(if (selected) Modifier.border(BorderStroke(1.dp, colors.outlineVariant), ControlShape) else Modifier),
+                                .then(if (selected) Modifier.border(BorderStroke(1.dp, colors.primary.copy(alpha = 0.6f)), ControlShape) else Modifier),
                             selectedContentColor = colors.onPrimaryContainer,
                             unselectedContentColor = colors.onSurfaceVariant,
-                            text = { Text(title) },
+                            text = { Text(title, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal) },
                         )
                     }
                 }
