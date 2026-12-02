@@ -11,6 +11,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Alignment
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
@@ -86,6 +89,7 @@ private val weekDraftSaver: Saver<List<WeeklyCellEdit>?, String> = Saver(
     },
 )
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ScheduleScreen(
     loginExpired: Boolean,
@@ -119,6 +123,7 @@ fun ScheduleScreen(
     var editNotice by rememberSaveable { mutableStateOf<String?>(null) }
     var discardAsk by remember { mutableStateOf(false) }
     var cellTarget by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var management by rememberSaveable { mutableStateOf(false) }
     var tutorial by remember { mutableStateOf(false) }
     var calibration by remember { mutableStateOf<ScheduleSource?>(null) }
     var manualImport by remember { mutableStateOf(false) }
@@ -214,6 +219,7 @@ fun ScheduleScreen(
 
     fun startEdit() {
         if (!editsReady || editSaving || selected == null) return
+        management = false
         error = null
         editNotice = null
         draft = edits
@@ -275,6 +281,7 @@ fun ScheduleScreen(
             try {
                 val imported = repo.readManualImport(uri)
                 manualImport = true
+                management = false
                 calibrationError = null
                 calibration = imported
             } catch (e: CancellationException) {
@@ -351,11 +358,21 @@ fun ScheduleScreen(
                 onCellEdit = { day, period -> if (!editSaving) cellTarget = day to period },
                 cellEdits = shownEdits,
                 textScale = textScale,
-                controls = {},
             )
         }
     } else {
         Column(modifier.fillMaxSize()) {
+            FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("本周课表", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.headlineSmall)
+                if (review != null) FilledTonalButton(onClick = ::startEdit, enabled = !busy && editsReady,
+                    shape = ControlShape, modifier = Modifier.heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp)) {
+                    Text(if (edits.isNotEmpty()) "继续编辑" else "编辑本周")
+                }
+                TextButton(onClick = { management = true }, modifier = Modifier.heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp)) { Text("数据管理") }
+            }
             if (review != null) WeekNavigation(review, selectedWeek, today, busy) {
                 week = it
                 exported = null
@@ -365,8 +382,17 @@ fun ScheduleScreen(
                 onCellEdit = null,
                 cellEdits = edits,
                 textScale = textScale,
-                controls = {
+            )
+        }
+        if (management) ModalBottomSheet(
+            onDismissRequest = { management = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                     ScheduleControls(
+                        textScale = textScale,
+                        onTextScale = ::changeTextScale,
                         sources = sources,
                         selected = selected,
                         loginExpired = loginExpired,
@@ -409,17 +435,16 @@ fun ScheduleScreen(
                             }
                         },
                         onOpenCduPortal = ::openCduPortal,
-                        onTutorial = { tutorial = true },
+                        onTutorial = { management = false; tutorial = true },
                         onCalibrate = {
+                            management = false
                             manualImport = false
                             calibrationError = null
                             calibration = selected
                         },
                         onLogin = onLogin,
                     )
-                },
-            )
-            if (review != null) GridTextToolbar(textScale, !busy) { changeTextScale(it) }
+            }
         }
     }
 

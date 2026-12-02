@@ -37,7 +37,7 @@ import com.example.homeworkreminder.schedule.WeeklyEdits
 import java.time.LocalDateTime
 import kotlin.math.roundToInt
 
-private val courseTints = listOf(Color(0xFFE1EBFA), Color(0xFFDFEFE8), Color(0xFFF1E7F5), Color(0xFFF6ECD9))
+private val courseTints = listOf(Color(0xFFE7F0FF), Color(0xFFE7F4EC), Color(0xFFF0EAF8), Color(0xFFFFF1D6))
 
 /** 单格字号可调范围：与编辑弹窗一致；null 表示自动。 */
 private const val MIN_TEXT_SP = 8
@@ -57,12 +57,8 @@ internal fun ScheduleGrid(
     onCellEdit: ((Int, Int) -> Unit)? = null,
     cellEdits: List<WeeklyCellEdit> = emptyList(),
     textScale: Float = 1f,
-    controls: @Composable () -> Unit,
 ) {
-    if (review == null) {
-        Column(modifier.verticalScroll(rememberScrollState())) { controls() }
-        return
-    }
+    if (review == null) return
     val colors = MaterialTheme.colorScheme
     val density = LocalDensity.current
     val scale = density.fontScale
@@ -253,7 +249,6 @@ internal fun ScheduleGrid(
                         }
                     }
                 }
-                controls()
             }
         }
     }
@@ -349,7 +344,7 @@ private fun CourseTile(
         modifier = modifier.height(height).fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(1.dp),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(8.dp),
         color = if (conflict) colors.errorContainer else courseTints[Math.floorMod(title.hashCode(), courseTints.size)],
         contentColor = if (conflict) colors.onErrorContainer else Color(0xFF20344C),
     ) {
@@ -368,7 +363,7 @@ private fun CourseTile(
                 Text(
                     room,
                     style = tileStyle(fit.roomSizeSp),
-                    color = Color(0xFF48576A),
+                    color = Color(0xFF526174),
                     softWrap = true,
                     overflow = TextOverflow.Clip,
                 )

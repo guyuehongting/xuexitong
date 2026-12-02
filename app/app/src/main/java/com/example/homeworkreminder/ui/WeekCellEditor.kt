@@ -109,16 +109,16 @@ internal fun WeekCellEditDialog(
                 )
                 OutlinedTextField(
                     draft.name, { draft = draft.copy(name = it.filterNot(Char::isISOControl).take(60)) }, label = { Text("课程名") },
-                    modifier = Modifier.fillMaxWidth(), maxLines = 3,
+                    modifier = Modifier.fillMaxWidth(), shape = ControlShape, maxLines = 3,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 )
                 OutlinedTextField(
                     draft.room, { draft = draft.copy(room = it.filterNot(Char::isISOControl).take(120)) }, label = { Text("地点") },
-                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    modifier = Modifier.fillMaxWidth(), shape = ControlShape, singleLine = true,
                 )
                 OutlinedTextField(
                     draft.teacher, { draft = draft.copy(teacher = it.filterNot(Char::isISOControl).take(40)) }, label = { Text("老师") },
-                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    modifier = Modifier.fillMaxWidth(), shape = ControlShape, singleLine = true,
                 )
                 SizeStep("课程名字号", draft.titleSizeSp, { draft = draft.copy(titleSizeSp = it) })
                 SizeStep("地点字号", draft.roomSizeSp, { draft = draft.copy(roomSizeSp = it) })
@@ -128,7 +128,7 @@ internal fun WeekCellEditDialog(
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 TextButton(onClick = { draft = CellDraft() }, enabled = !draft.blank, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("清空此格")
+                    Text("清空此格", color = if (!draft.blank) MaterialTheme.colorScheme.error else LocalContentColor.current)
                 }
             }
         },
@@ -142,18 +142,17 @@ internal fun WeekCellEditDialog(
 
 @Composable
 private fun SizeStep(label: String, value: Int?, change: (Int?) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.bodyMedium)
-            Text(value?.let { "$it sp" } ?: "自动", style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        TextButton(onClick = { change(WeekEditDraft.step(value, -1)) }, enabled = value != WeekEditDraft.MIN_SIZE_SP,
-            modifier = Modifier.heightIn(min = 48.dp)) { Text("A−") }
-        TextButton(onClick = { change(WeekEditDraft.step(value, 1)) }, enabled = value != WeekEditDraft.MAX_SIZE_SP,
-            modifier = Modifier.heightIn(min = 48.dp)) { Text("A+") }
-        TextButton(onClick = { change(null) }, enabled = value != null, modifier = Modifier.heightIn(min = 48.dp)) {
-            Text("自动")
+    Column {
+        Text(label, style = MaterialTheme.typography.bodyMedium)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { change(null) }, enabled = value != null,
+                contentPadding = PaddingValues(horizontal = 4.dp)) { Text("自动") }
+            TextButton(onClick = { change(WeekEditDraft.step(value, -1)) }, enabled = value != WeekEditDraft.MIN_SIZE_SP,
+                contentPadding = PaddingValues(horizontal = 4.dp)) { Text("A−") }
+            Text(value?.let { "$it sp" } ?: "—", Modifier.weight(1f), textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { change(WeekEditDraft.step(value, 1)) }, enabled = value != WeekEditDraft.MAX_SIZE_SP,
+                contentPadding = PaddingValues(horizontal = 4.dp)) { Text("A+") }
         }
     }
 }
@@ -183,7 +182,7 @@ internal fun WeekEditTopBar(
                         )
                     }
                 }
-                Button(onClick = save, enabled = !saving && dirty, modifier = Modifier.heightIn(min = 48.dp)) {
+                Button(onClick = save, shape = ControlShape, enabled = !saving && dirty, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(if (saving) "保存中…" else "保存")
                 }
             }

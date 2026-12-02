@@ -7,7 +7,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.sp
@@ -27,6 +26,8 @@ private val controlDateFormat = DateTimeFormatter.ofPattern("M/d")
 
 @Composable
 internal fun ScheduleControls(
+    textScale: Float,
+    onTextScale: (Float) -> Unit,
     sources: List<ScheduleSource>,
     selected: ScheduleSource?,
     loginExpired: Boolean,
@@ -51,11 +52,11 @@ internal fun ScheduleControls(
     val typography = MaterialTheme.typography
     val secondary = MaterialTheme.colorScheme.onSurfaceVariant
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("数据管理", style = typography.headlineSmall)
         if (review != null) {
+            Text("本周", style = typography.titleMedium)
             FilledTonalButton(onClick = onAdjust, enabled = !busy && editsReady,
-                modifier = Modifier.heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.filledTonalButtonColors(containerColor = Color(0xFFE8F0FE),
-                    contentColor = MaterialTheme.colorScheme.primary)) { Text(if (hasEdits) "继续编辑本周课表" else "本周单次调课") }
+                modifier = Modifier.heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp)) { Text(if (hasEdits) "继续编辑本周课表" else "本周单次调课") }
             if (hasEdits) {
                 Column {
                     Text("本周已编辑", style = typography.bodySmall, color = secondary)
@@ -63,13 +64,14 @@ internal fun ScheduleControls(
                         modifier = Modifier.heightIn(min = 48.dp)) { Text("撤销本周编辑") }
                 }
             }
+            GridTextToolbar(textScale, !busy, onTextScale)
             if (!hasCourses) {
                 StatusText(if (review.placed == 0) "没有可预览的课程。可重新导入，或导出明细核对。" else "本周没有排课，可直接编辑空格。", false)
             }
         }
         HorizontalDivider()
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("课表数据", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text("课表文件", style = typography.titleMedium)
             if (loginExpired) TextButton(onClick = onLogin, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text("重新登录学习通（作业同步）")
             }
@@ -119,6 +121,7 @@ internal fun ScheduleControls(
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 internal fun WeekNavigation(review: ScheduleReview, week: Int, today: LocalDate, busy: Boolean, select: (Int) -> Unit) {
     val current = review.currentWeek(today)
     val weeks = remember(review.totalWeeks) { (1..review.totalWeeks).toList() }
@@ -128,10 +131,10 @@ internal fun WeekNavigation(review: ScheduleReview, week: Int, today: LocalDate,
             ControlMenu(weeks, { if (it == current) "回本周 · 第 $it 周" else "第 $it 周" }, select, Modifier.weight(1f)) { show ->
                 TextButton(onClick = show, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     contentPadding = PaddingValues(vertical = 2.dp)) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("第 $week 周 ▾", fontSize = 16.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+                        Text("第 $week 周 ▾", Modifier.align(Alignment.CenterVertically), fontSize = 16.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold)
                         review.weekStart(week)?.let { start ->
-                            Text("${start.format(controlDateFormat)}–${start.plusDays(6).format(controlDateFormat)}",
+                            Text("· ${start.format(controlDateFormat)}–${start.plusDays(6).format(controlDateFormat)}", Modifier.align(Alignment.CenterVertically),
                                 fontSize = 12.sp, lineHeight = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }

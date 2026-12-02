@@ -65,6 +65,7 @@ internal fun WeekCalibrationDialog(
                     value = weekText,
                     onValueChange = { text -> weekText = text.filter(Char::isDigit).take(2) },
                     label = { Text("今天是第几周（1–$totalWeeks）") },
+                    shape = ControlShape,
                     singleLine = true,
                     isError = weekText.isNotEmpty() && week == null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),

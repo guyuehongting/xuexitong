@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -45,7 +44,7 @@ internal fun ScheduleTutorialDialog(onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-            shape = RoundedCornerShape(24.dp),
+            shape = CardShape,
             tonalElevation = 6.dp,
             color = MaterialTheme.colorScheme.surface,
         ) {
@@ -89,7 +88,7 @@ internal fun ScheduleTutorialDialog(onDismiss: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh,
-                            RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 8.dp),
+                            ControlShape).padding(horizontal = 10.dp, vertical = 8.dp),
                     )
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
