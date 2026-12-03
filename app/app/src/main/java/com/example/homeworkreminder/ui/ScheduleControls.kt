@@ -3,6 +3,8 @@ package com.example.homeworkreminder.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -22,6 +24,29 @@ import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
 
 private val controlDateFormat = DateTimeFormatter.ofPattern("M/d")
+private val termPattern = Regex("^\\s*(\\d{4})\\s*[-–－~至]\\s*(\\d{4})\\s*[-–－_\\s]?\\s*([12一二三四])\\s*$")
+private val semesterNames = mapOf("1" to "第一学期", "2" to "第二学期",
+    "一" to "第一学期", "二" to "第二学期",
+    "3" to "第三学期", "三" to "第三学期", "4" to "第四学期", "四" to "第四学期")
+
+/**
+ * 学期代号转成人话：`2026-2027-1` → `2026–2027 学年 · 第一学期`。
+ * 认不出的格式原样返回，不猜。
+ */
+internal fun scheduleTermLabel(term: String): String {
+    val match = termPattern.matchEntire(term) ?: return term
+    val (from, to, no) = match.destructured
+    val semester = semesterNames[no] ?: return term
+    return "$from–$to 学年 · $semester"
+}
+
+/** 选课表时真正有用的两个信息：多少门课、有没有开学日期。 */
+private fun scheduleSourceSummary(source: ScheduleSource): String {
+    val review = source.review
+    val courses = review.records.filter { it.canPlace }.map { it.name }.distinct().size
+    val date = if (review.termStart == null) "未设开学日期" else "已设开学日期"
+    return "$courses 门课 · $date"
+}
 
 @Composable
 internal fun ScheduleControls(
@@ -109,10 +134,26 @@ internal fun ScheduleControls(
             }
         }
         if (selected != null) SettingsSection("课表来源") {
-            ControlMenu(sources.sortedByDescending { it.review.term },
-                { "${it.review.term} · ${it.label}" }, onSelectSource, Modifier.fillMaxWidth()) { show ->
-                SettingsRow("当前学期", summary = "${selected.review.term} · ${selected.label}",
-                    onClick = show.takeIf { !busy })
+            // 按学期分组：同一学期的几份导入放一起，换学期时不用在长列表里找。
+            val groups = sources.groupBy { it.review.term }.toList().sortedByDescending { it.first }
+            groups.forEachIndexed { index, (term, group) ->
+                if (index > 0) HorizontalDivider()
+                Text(
+                    scheduleTermLabel(term),
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                for ((row, source) in group.sortedBy { it.label }.withIndex()) {
+                    if (row > 0) HorizontalDivider(Modifier.padding(start = 16.dp))
+                    val current = source.id == selected.id
+                    SettingsRow(
+                        title = source.label.ifBlank { "未命名课表" },
+                        summary = scheduleSourceSummary(source),
+                        trailing = { if (current) Icon(Icons.Filled.Check, contentDescription = "当前使用", tint = MaterialTheme.colorScheme.primary) },
+                        onClick = { if (!current && !busy) onSelectSource(source) },
+                    )
+                }
             }
         }
     }

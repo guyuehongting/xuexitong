@@ -43,10 +43,11 @@ private val weekdayLabels = listOf("一", "二", "三", "四", "五", "六", "�
 /**
  * 教务 XLS 只有周次、没有开学日期。用设备本地今天 + 用户确认的周次/星期，
  * 倒推第 1 周周一，整学期日期才能显示准确，并随课表一起保存。
+ *
+ * 说明文字不写具体学年：同一份对话逻辑对所有学期都成立，写死年份会误导换成别的学期的人。
  */
 @Composable
 internal fun WeekCalibrationDialog(
-    term: String,
     totalWeeks: Int,
     initialWeek: Int,
     initialDayOfWeek: Int,
@@ -66,7 +67,7 @@ internal fun WeekCalibrationDialog(
                 .padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text("校准本学期日期", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("$term 的课表只有周次。选好今天在第几周、星期几，就能倒推出整学期日期。",
+                Text("教务课表只写了第几周和周几，没有具体日期。选好今天在第几周、星期几，就能倒推出整学期的日期。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
 
@@ -98,11 +99,10 @@ internal fun WeekCalibrationDialog(
                 if (error != null) {
                     Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
-                if (start != null) {
-                    Text("第 1 周${if (day == today.dayOfWeek.value) "周一" else "教学周一"}：${start.format(calibrationDate)}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary)
-                }
+                // 第 1 周周一由今天 + 所选周次/星期算出，不是写死的日期。
+                Text("第 1 周周一：${start.format(calibrationDate)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onDismiss, enabled = !saving, modifier = Modifier.heightIn(min = 48.dp)) {
                         Text(if (importing) "取消导入" else "取消")

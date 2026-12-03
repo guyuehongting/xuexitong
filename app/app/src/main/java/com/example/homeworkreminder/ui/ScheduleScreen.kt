@@ -487,7 +487,7 @@ fun ScheduleScreen(
                             }
                         },
                         onOpenCduPortal = ::openCduPortal,
-                        onTutorial = { more = false; tutorial = true },
+                        onTutorial = { tutorial = true },
                         onCalibrate = {
                             more = false
                             manualImport = false
@@ -535,7 +535,6 @@ fun ScheduleScreen(
 
     calibration?.let { source ->
         WeekCalibrationDialog(
-            term = source.review.term,
             totalWeeks = source.review.totalWeeks,
             initialWeek = WeekCalibration.defaultWeek(
                 (sources.firstOrNull { it.id == source.id }?.review?.termStart ?: source.review.termStart)
