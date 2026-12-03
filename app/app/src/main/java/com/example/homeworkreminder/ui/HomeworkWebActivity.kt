@@ -20,7 +20,6 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
@@ -169,15 +168,9 @@ class HomeworkWebActivity : ComponentActivity() {
         // 仅调试包开放 WebView 调试通道，供本地只读核对页面结构；正式包不受影响。
         if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
         NavDiag.event("BROWSER_CREATED")
-        settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            allowFileAccess = false
-            allowContentAccess = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            // 多窗口保持默认关闭：window.open / target=_blank 由 WebView 当作当前页导航处理，
-            // 与普通链接走同一条白名单校验；不再经过隐藏子窗口、手势时间窗和仅 GET 的闸门。
-        }
+        // 多窗口保持默认关闭：window.open / target=_blank 由 WebView 当作当前页导航处理，
+        // 与普通链接走同一条白名单校验；不再经过隐藏子窗口、手势时间窗和仅 GET 的闸门。
+        settings.configureLearningWebView()
         webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
                 if (view !== browser || pickerOpen || failed || loading || sessionGuard?.invoke() != true ||
