@@ -11,6 +11,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
@@ -115,6 +117,7 @@ private val weekDraftSaver: Saver<List<WeeklyCellEdit>?, String> = Saver(
     },
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ScheduleScreen(
     loginExpired: Boolean,
@@ -152,6 +155,7 @@ fun ScheduleScreen(
     var editNotice by rememberSaveable { mutableStateOf<String?>(null) }
     var discardAsk by remember { mutableStateOf(false) }
     var cellTarget by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var more by rememberSaveable { mutableStateOf(false) }
     var tutorial by remember { mutableStateOf(false) }
     var calibration by remember { mutableStateOf<ScheduleSource?>(null) }
     var manualImport by remember { mutableStateOf(false) }
@@ -271,6 +275,7 @@ fun ScheduleScreen(
     }
 
     fun startEdit() {
+        more = false
         if (!editsReady || editSaving || selected == null) return
         error = null
         editNotice = null
@@ -410,6 +415,13 @@ fun ScheduleScreen(
         }
     } else {
         Column(modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text("本周课表", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                if (review != null) TextButton(onClick = ::startEdit, enabled = !busy && editsReady) {
+                    Text(if (edits.isNotEmpty()) "继续编辑" else "编辑")
+                }
+                TextButton(onClick = { more = true }) { Text("更多") }
+            }
             if (review != null) WeekNavigation(review, selectedWeek, today, busy) {
                 week = it
                 exported = null
@@ -419,7 +431,17 @@ fun ScheduleScreen(
                 onCellEdit = null,
                 cellEdits = edits,
                 textScale = textScale,
-                controls = {
+                controls = {},
+            )
+        }
+        if (more) ModalBottomSheet(
+            onDismissRequest = { more = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface,
+        ) {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("课表管理", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.titleMedium)
+                    if (review != null) GridTextToolbar(textScale, !busy) { changeTextScale(it) }
                     ScheduleControls(
                         sources = sources,
                         selected = selected,
@@ -463,17 +485,16 @@ fun ScheduleScreen(
                             }
                         },
                         onOpenCduPortal = ::openCduPortal,
-                        onTutorial = { tutorial = true },
+                        onTutorial = { more = false; tutorial = true },
                         onCalibrate = {
+                            more = false
                             manualImport = false
                             calibrationError = null
                             calibration = selected
                         },
                         onLogin = onLogin,
                     )
-                },
-            )
-            if (review != null) GridTextToolbar(textScale, !busy) { changeTextScale(it) }
+            }
         }
     }
 
