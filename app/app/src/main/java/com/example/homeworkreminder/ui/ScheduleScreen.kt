@@ -10,6 +10,15 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -19,6 +28,7 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.example.homeworkreminder.schedule.*
 import kotlinx.coroutines.CancellationException
@@ -428,13 +438,37 @@ fun ScheduleScreen(
                 week = it
                 exported = null
             }
-            ScheduleGrid(
-                review, active, selectedWeek, now, Modifier.weight(1f),
-                onCellEdit = null,
-                cellEdits = edits,
-                textScale = textScale,
-                controls = {},
-            )
+            val animateWeek = motionAllowed
+            val weekShift = with(LocalDensity.current) { 24.dp.roundToPx() }
+            AnimatedContent(
+                targetState = selectedWeek,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                transitionSpec = {
+                    if (!animateWeek) {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    } else {
+                        // 往后翻：新的一周从右 24dp 处淡入、旧的往左退；往前翻方向相反。
+                        val sign = if (targetState > initialState) 1 else -1
+                        (slideInHorizontally(appSpring()) { sign * weekShift } + fadeIn(tween(150))) togetherWith
+                            (slideOutHorizontally(appSpring()) { -sign * weekShift } + fadeOut(tween(120)))
+                    }
+                },
+                label = "week",
+            ) { shownWeek ->
+                // 两层同时在场时各算各的，否则退场那层会拿新旧周的课配上旧周的日期。
+                val layerRecords = remember(review, shownWeek, shownEdits) {
+                    review?.let { r ->
+                        runCatching { r.withWeekEdits(shownWeek, shownEdits) }.getOrElse { r.inWeek(shownWeek) }
+                    }.orEmpty()
+                }
+                ScheduleGrid(
+                    review, layerRecords, shownWeek, now, Modifier.fillMaxSize(),
+                    onCellEdit = null,
+                    cellEdits = edits,
+                    textScale = textScale,
+                    controls = {},
+                )
+            }
         }
         if (more) ModalBottomSheet(
             onDismissRequest = { more = false },
