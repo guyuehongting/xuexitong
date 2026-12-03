@@ -56,6 +56,8 @@ internal fun ReminderSettingsDialog(
     var help by rememberSaveable { mutableStateOf(false) }
     val minutes = input.toIntOrNull()?.takeIf { it in 1..MAX_OFFSET_MINUTES && it !in settings.offsets }
     AlertDialog(
+        shape = CardShape,
+        containerColor = MaterialTheme.colorScheme.surface,
         onDismissRequest = onClose,
         title = { Text("截止提醒") },
         confirmButton = { TextButton(onClick = onClose) { Text("完成") } },

@@ -96,6 +96,8 @@ internal fun WeekCellEditDialog(
     var draft by remember(week, day, period) { mutableStateOf(prefill.draft) }
     val changed = draft.trimmed() != prefill.draft.trimmed()
     AlertDialog(
+        shape = CardShape,
+        containerColor = MaterialTheme.colorScheme.surface,
         onDismissRequest = dismiss,
         title = { Text("第 $week 周 · ${WEEKDAYS.getOrElse(day - 1) { "" }} 第 $period 节") },
         text = {

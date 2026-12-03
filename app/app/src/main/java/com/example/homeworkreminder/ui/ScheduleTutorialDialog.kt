@@ -45,7 +45,7 @@ internal fun ScheduleTutorialDialog(onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-            shape = RoundedCornerShape(24.dp),
+            shape = CardShape,
             tonalElevation = 6.dp,
             color = MaterialTheme.colorScheme.surface,
         ) {

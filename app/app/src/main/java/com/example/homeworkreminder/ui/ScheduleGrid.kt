@@ -379,7 +379,7 @@ private fun CourseTile(
 
 @Composable
 private fun CourseDetails(detail: List<ScheduleRecord>, week: Int, dismiss: () -> Unit) {
-    AlertDialog(onDismissRequest = dismiss, title = { Text(if (detail.size > 1) "重叠课程" else "课程详情") },
+    AlertDialog(shape = CardShape, containerColor = MaterialTheme.colorScheme.surface, onDismissRequest = dismiss, title = { Text(if (detail.size > 1) "重叠课程" else "课程详情") },
         text = {
             Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 detail.forEach { course ->

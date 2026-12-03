@@ -54,6 +54,8 @@ internal fun WeekCalibrationDialog(
     val week = weekText.trim().toIntOrNull()?.takeIf { it in 1..totalWeeks }
     val start = week?.let { WeekCalibration.termStart(today, it, day) }
     AlertDialog(
+        shape = CardShape,
+        containerColor = MaterialTheme.colorScheme.surface,
         onDismissRequest = { if (!saving) onDismiss() },
         title = { Text("校准本学期日期") },
         text = {
