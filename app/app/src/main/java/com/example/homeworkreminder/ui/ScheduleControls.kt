@@ -216,8 +216,6 @@ private fun <T> ControlMenu(options: List<T>, label: (T) -> String, select: (T) 
     }
 }
 
-private val controlShape = RoundedCornerShape(12.dp)
-
 /** 分组内的一行说明文字，不带底色块。 */
 @Composable
 private fun HintRow(text: String, warn: Boolean = false) {
