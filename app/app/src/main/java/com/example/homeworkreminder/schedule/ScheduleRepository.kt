@@ -54,17 +54,6 @@ class ScheduleRepository(private val context: Context) {
         null
     }
 
-    private fun writeAtomically(file: AtomicFile, text: String) {
-        val output = file.startWrite()
-        try {
-            output.write(text.toByteArray())
-            file.finishWrite(output)
-        } catch (e: IOException) {
-            file.failWrite(output)
-            throw e
-        }
-    }
-
     private fun adjustmentFile(source: ScheduleSource, week: Int) = AtomicFile(weekPath(ADJUSTMENTS, source, week))
 
     private fun weekPath(folder: String, source: ScheduleSource, week: Int): File {
@@ -173,15 +162,18 @@ private class AtomicFileWeekEditsStore(private val folder: File) : WeekEditsStor
 
     override fun write(name: String, text: String) {
         if (!folder.isDirectory && !folder.mkdirs()) throw IOException("无法建立课表编辑目录。")
-        val file = AtomicFile(File(folder, name))
-        val output = file.startWrite()
-        try {
-            output.write(text.toByteArray())
-            file.finishWrite(output)
-        } catch (e: IOException) {
-            file.failWrite(output)
-            throw e
-        }
+        writeAtomically(AtomicFile(File(folder, name)), text)
+    }
+}
+
+private fun writeAtomically(file: AtomicFile, text: String) {
+    val output = file.startWrite()
+    try {
+        output.write(text.toByteArray())
+        file.finishWrite(output)
+    } catch (e: IOException) {
+        file.failWrite(output)
+        throw e
     }
 }
 
