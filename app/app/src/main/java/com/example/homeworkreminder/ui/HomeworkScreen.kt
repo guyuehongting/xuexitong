@@ -272,6 +272,7 @@ private fun HomeworkSummaryBar(
     syncing: Boolean,
     onSync: () -> Unit,
     showingCache: Boolean,
+    selectedSection: HomeworkSection,
     onOpenModule: (HomeworkSection) -> Unit,
 ) {
     Surface(color = MaterialTheme.colorScheme.surface) {
