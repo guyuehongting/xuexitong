@@ -34,6 +34,13 @@ import java.time.LocalDateTime
 private const val XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 /** 成都大学官方入口：VPN 门户；登录后进数智教务「我的课表 → 打印」导出 Excel。 */
 private const val CDU_PORTAL_URL = "https://vpn.cdu.edu.cn/portal/#!/login"
+internal fun openSchedulePortal(context: Context) {
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(CDU_PORTAL_URL)))
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(context, "没有找到可打开网页的浏览器，请安装或用系统浏览器打开。", Toast.LENGTH_LONG).show()
+    }
+}
 private const val EXTERNAL_STORAGE_PROVIDER = "com.android.externalstorage.documents"
 // 输入里的控制字符会被清掉，所以这两个分隔符不会出现在存档里。
 private const val CELL_SEPARATOR = "\u0002"
@@ -178,13 +185,8 @@ fun ScheduleScreen(
         }
     }
 
-    fun openCduPortal() {
-        try {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(CDU_PORTAL_URL)))
-        } catch (_: ActivityNotFoundException) {
-            Toast.makeText(context, "没有找到可打开网页的浏览器，请安装或用系统浏览器打开。", Toast.LENGTH_LONG).show()
-        }
-    }
+    fun openCduPortal() = openSchedulePortal(context)
+
 
     fun choose(source: ScheduleSource) {
         if (operation != null) return

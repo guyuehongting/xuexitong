@@ -9,6 +9,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.DateRange
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
@@ -76,30 +83,35 @@ internal fun MineScreen(
                 MineRow(
                     listOfNotNull(profile?.name, profile?.school).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "学习通登录" },
                     listOfNotNull(maskPhone(profile?.phone), accountStatusText(signedIn, loginExpired).substringBefore("，")).joinToString(" · "),
+                    icon = Icons.Outlined.Person to Color(0xFF6366F1),
                     onClick = { accountPage = true; onOpenAccount() },
                 )
             }
             MineSection("作业") {
-                MineRow("作业小浮点", "显示即将截止的未交作业", trailing = {
+                MineRow("作业小浮点", "显示即将截止的未交作业", icon = Icons.Outlined.Settings to Color(0xFF3B82F6), trailing = {
                     Switch(checked = homeworkDotEnabled, onCheckedChange = onHomeworkDotEnabledChange,
                         modifier = Modifier.semantics { contentDescription = "作业小浮点" })
                 })
                 HorizontalDivider()
-                MineRow("进入时自动刷新", "打开应用时自动同步一次作业", trailing = {
+                MineRow("进入时自动刷新", "打开应用时自动同步一次作业", icon = Icons.Outlined.Settings to Color(0xFF3B82F6), trailing = {
                     Switch(checked = autoSyncOnLaunch, onCheckedChange = onAutoSyncOnLaunchChange,
                         modifier = Modifier.semantics { contentDescription = "进入时自动刷新" })
                 })
             }
             MineSection("提醒") {
                 ReminderControls(runtime, reminderError) { open ->
-                    MineRow("截止提醒设置", "通知栏与应用内提醒", onClick = open)
+                    MineRow("截止提醒设置", "通知栏与应用内提醒", icon = Icons.Outlined.Notifications to Color(0xFFF59E0B), onClick = open)
                 }
+            }
+            MineSection("课表") {
+                MineRow("获取课表文件", icon = Icons.Outlined.DateRange to Color(0xFF10B981),
+                    onClick = { openSchedulePortal(context) })
             }
             MineSection("关于") {
                 MineRow("应用版本", "${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）")
                 for (document in MineDocument.entries) {
                     HorizontalDivider()
-                    MineRow(document.title, onClick = { documentName = document.name })
+                    MineRow(document.title, icon = Icons.Outlined.Info to Color(0xFF64748B), onClick = { documentName = document.name })
                 }
             }
         }
@@ -143,11 +155,13 @@ private fun MineSection(title: String, content: @Composable () -> Unit) {
 private fun MineRow(
     title: String,
     summary: String? = null,
+    icon: Pair<ImageVector, Color>? = null,
     trailing: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
     ListItem(
         headlineContent = { Text(title) },
+        leadingContent = icon?.let { (image, tint) -> { Icon(image, contentDescription = null, tint = tint) } },
         supportingContent = summary?.let { { Text(it) } },
         trailingContent = trailing ?: onClick?.let { { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) } },
         modifier = if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier,
