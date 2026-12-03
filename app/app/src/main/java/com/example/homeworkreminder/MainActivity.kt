@@ -63,7 +63,6 @@ import com.example.homeworkreminder.net.currentAccount
 import com.example.homeworkreminder.reminder.DEBUG_JOB_ID
 import com.example.homeworkreminder.reminder.EXTRA_REMINDER_JOB
 import com.example.homeworkreminder.reminder.ReminderRuntime
-import com.example.homeworkreminder.ui.ReminderControls
 import com.example.homeworkreminder.ui.HomeworkScreen
 import com.example.homeworkreminder.ui.InAppReminderDialogue
 import com.example.homeworkreminder.ui.LoginActivity
@@ -204,7 +203,6 @@ class MainActivity : ComponentActivity() {
                             cacheAccountUnconfirmed = cacheAccountUnconfirmed,
                             reminderTarget = reminderTarget,
                             onReminderTargetShown = { reminderTarget = null },
-                            reminderControls = { ReminderControls(reminders, reminderError) },
                         )
                     }
                 }

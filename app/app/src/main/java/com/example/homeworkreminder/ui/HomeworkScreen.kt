@@ -142,7 +142,6 @@ internal fun HomeworkScreen(
     loginExpired: Boolean = false,
     reminderTarget: String? = null,
     onReminderTargetShown: () -> Unit = {},
-    reminderControls: @Composable () -> Unit = {},
 ) {
     val listState = rememberLazyListState()
     val now by produceState(System.currentTimeMillis()) {
@@ -183,7 +182,7 @@ internal fun HomeworkScreen(
         return
     }
     Column(modifier.fillMaxSize()) {
-        HomeworkSummaryBar(snapshot, partitions, now, syncing, onSync, showingCache, reminderControls) { module = it }
+        HomeworkSummaryBar(snapshot, partitions, now, syncing, onSync, showingCache) { module = it }
         HomeworkNotice(
             snapshot = snapshot,
             syncing = syncing,
@@ -282,7 +281,6 @@ private fun HomeworkSummaryBar(
     syncing: Boolean,
     onSync: () -> Unit,
     showingCache: Boolean,
-    reminderControls: @Composable () -> Unit,
     onOpenModule: (HomeworkSection) -> Unit,
 ) {
     Surface(color = MaterialTheme.colorScheme.surface) {
@@ -291,17 +289,7 @@ private fun HomeworkSummaryBar(
                 Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                HomeworkSection.entries.forEachIndexed { index, section ->
-                    if (index > 0) SummaryDivider()
-                    val color = when (section) {
-                        HomeworkSection.PENDING -> MaterialTheme.colorScheme.onSurface
-                        HomeworkSection.COMPLETED -> MaterialTheme.colorScheme.primary
-                        HomeworkSection.CLOSED -> MaterialTheme.colorScheme.error
-                    }
-                    SummaryCell(partitions[section].orEmpty().size, section.label, color, Modifier.weight(1f)) {
-                        onOpenModule(section)
-                    }
-                }
+                Text("作业", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
                 IconButton(onClick = onSync, enabled = !syncing) {
                     if (syncing) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -309,20 +297,30 @@ private fun HomeworkSummaryBar(
                         Icon(Icons.Outlined.Refresh, contentDescription = "同步作业")
                     }
                 }
-                reminderControls()
             }
             Text(
-                summaryCaption(snapshot, now, showingCache),
+                "${Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).format(summaryDateFormat)} · ${summaryCaption(snapshot, now, showingCache)}",
                 Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                HomeworkSection.entries.forEach { section ->
+                    androidx.compose.material3.FilterChip(
+                        modifier = Modifier.weight(1f), selected = false,
+                        onClick = { onOpenModule(section) },
+                        label = { Text("${section.label} ${partitions[section].orEmpty().size}") },
+                    )
+                }
+            }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
     }
 }
+
+private val summaryDateFormat = DateTimeFormatter.ofPattern("M 月 d 日 · E", java.util.Locale.SIMPLIFIED_CHINESE)
 
 @Composable
 private fun SummaryCell(count: Int, label: String, color: Color, modifier: Modifier = Modifier, onClick: () -> Unit) {
