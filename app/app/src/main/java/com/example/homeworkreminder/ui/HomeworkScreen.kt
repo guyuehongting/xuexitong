@@ -176,11 +176,6 @@ internal fun HomeworkScreen(
     }
     val activeModule = module
     BackHandler(enabled = activeModule != null) { module = null }
-    if (activeModule != null) {
-        HomeworkModule(activeModule, partitions[activeModule].orEmpty(), now, modifier,
-            detailIds, detailPendingId, onOpenDetail, onExit = { module = null })
-        return
-    }
     Column(modifier.fillMaxSize()) {
         HomeworkSummaryBar(snapshot, partitions, now, syncing, onSync, showingCache, activeModule ?: HomeworkSection.PENDING) { module = it.takeUnless { section -> section == HomeworkSection.PENDING } }
         HomeworkNotice(
@@ -244,15 +239,8 @@ private fun HomeworkModule(
     detailIds: Set<String>,
     detailPendingId: String?,
     onOpenDetail: (String) -> Unit,
-    onExit: () -> Unit,
 ) {
     Column(modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onExit) { Text("← 返回") }
-            Text(section.label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            IconButton(onClick = onExit) { Icon(Icons.Filled.Home, contentDescription = "返回作业首页") }
-        }
-        HorizontalDivider()
         if (entries.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(section.emptyMessage, style = MaterialTheme.typography.bodyMedium)
