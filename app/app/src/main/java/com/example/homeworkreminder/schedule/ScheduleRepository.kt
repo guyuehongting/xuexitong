@@ -89,14 +89,13 @@ class ScheduleRepository(private val context: Context) {
         val local = keys.mapNotNull { key ->
             runCatching {
                 AtomicFile(File(imports, "$key.json")).openRead().bufferedReader().use {
-                    json.decodeFromString<ScheduleSource>(it.readText()).let { source ->
-                    source.copy(review = ScheduleImport.normalizeStored(source.review))
-                }
+                    json.decodeFromString<ScheduleSource>(it.readText())
                 }
             }.getOrNull()
         }
         val saved = synchronized(catalogLock) { readCatalog() }
         val stored = (local.associateBy { it.id } + saved.sources).values
+            .map { it.copy(review = ScheduleImport.normalizeStored(it.review)) }
             .sortedWith(compareByDescending<ScheduleSource> { it.review.term }.thenBy { it.label }.thenBy { it.id })
         val bundled = builtIn.getOrNull()
         if (bundled != null) listOf(ScheduleSource("内置课表", bundled)) + stored

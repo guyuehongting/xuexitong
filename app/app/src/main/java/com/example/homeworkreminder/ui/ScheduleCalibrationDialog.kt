@@ -1,30 +1,38 @@
 package com.example.homeworkreminder.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.homeworkreminder.schedule.WeekCalibration
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -49,71 +57,93 @@ internal fun WeekCalibrationDialog(
     onDismiss: () -> Unit,
     onConfirm: (week: Int, dayOfWeek: Int) -> Unit,
 ) {
-    var weekText by rememberSaveable { mutableStateOf(initialWeek.coerceIn(1, totalWeeks).toString()) }
+    val span = totalWeeks.coerceAtLeast(1)
+    var week by rememberSaveable { mutableIntStateOf(initialWeek.coerceIn(1, span)) }
     var day by rememberSaveable { mutableIntStateOf(initialDayOfWeek.coerceIn(1, 7)) }
-    val week = weekText.trim().toIntOrNull()?.takeIf { it in 1..totalWeeks }
-    val start = week?.let { WeekCalibration.termStart(today, it, day) }
-    AlertDialog(
-        shape = CardShape,
-        containerColor = MaterialTheme.colorScheme.surface,
-        onDismissRequest = { if (!saving) onDismiss() },
-        title = { Text("校准本学期日期") },
-        text = {
-            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("请确认 $term 的今天是第几周、星期几。",
-                    style = MaterialTheme.typography.bodyMedium)
-                OutlinedTextField(
-                    value = weekText,
-                    onValueChange = { text -> weekText = text.filter(Char::isDigit).take(2) },
-                    label = { Text("今天是第几周（1–$totalWeeks）") },
-                    singleLine = true,
-                    isError = weekText.isNotEmpty() && week == null,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text("今天星期几", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    (1..4).forEach { value -> WeekdayChip(value, day, saving) { day = value } }
+    val start = WeekCalibration.termStart(today, week, day)
+    AnimatedDialog(onDismiss = { if (!saving) onDismiss() }) {
+            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())
+                .padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text("校准本学期日期", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("$term 的课表只有周次。选好今天在第几周、星期几，就能倒推出整学期日期。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                Text("今天所在的教学周", style = MaterialTheme.typography.labelLarge)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    WeekStepButton("−", enabled = !saving && week > 1) { week -= 1 }
+                    Text("第 $week 周",
+                        modifier = Modifier.weight(1f),
+                        textAlign = TextAlign.Center,
+                        fontSize = 18.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.Bold)
+                    WeekStepButton("+", enabled = !saving && week < span) { week += 1 }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    (5..7).forEach { value -> WeekdayChip(value, day, saving) { day = value } }
+                Text("本学期共 $span 周", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                Text("今天星期几", style = MaterialTheme.typography.labelLarge)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (value in 1..7) {
+                        WeekdayChip(value, day, !saving, Modifier.weight(1f)) { day = value }
+                    }
                 }
                 if (day != today.dayOfWeek.value) {
-                    Text("手机日历今天是周${weekdayLabels[today.dayOfWeek.value - 1]}，将按你选择的周${weekdayLabels[day - 1]}计算教学周。",
+                    Text("手机日历今天是周${weekdayLabels[today.dayOfWeek.value - 1]}，将按你选的周${weekdayLabels[day - 1]}计算教学周。",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error)
                 }
-                if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
-                Text(
-                    if (start != null) "第 1 周${if (day == today.dayOfWeek.value) "周一" else "教学周一"}：${start.format(calibrationDate)}"
-                    else "请输入 $totalWeeks 以内的周次。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (start != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                )
+                if (error != null) {
+                    Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+                if (start != null) {
+                    Text("第 1 周${if (day == today.dayOfWeek.value) "周一" else "教学周一"}：${start.format(calibrationDate)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss, enabled = !saving, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text(if (importing) "取消导入" else "取消")
+                    }
+                    TextButton(
+                        onClick = { onConfirm(week, day) },
+                        enabled = !saving,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text(if (saving) "正在保存…" else if (importing) "确认导入" else "保存日期") }
+                }
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { week?.let { onConfirm(it, day) } },
-                enabled = week != null && !saving,
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) { Text(if (saving) "正在保存…" else if (importing) "确认导入" else "保存日期") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !saving, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text(if (importing) "取消导入" else "取消")
-            }
-        },
-    )
+    }
 }
 
 @Composable
-private fun WeekdayChip(value: Int, selected: Int, saving: Boolean, pick: () -> Unit) {
-    FilterChip(
-        selected = value == selected,
-        onClick = { if (!saving) pick() },
-        enabled = !saving,
-        label = { Text("周${weekdayLabels[value - 1]}", modifier = Modifier.padding(horizontal = 2.dp)) },
-        modifier = Modifier.width(64.dp),
-    )
+private fun WeekStepButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+    TextButton(onClick = onClick, enabled = enabled,
+        modifier = Modifier.width(56.dp).heightIn(min = 48.dp),
+        contentPadding = PaddingValues(vertical = 0.dp)) {
+        Text(label, fontSize = 20.sp, lineHeight = 22.sp)
+    }
+}
+
+@Composable
+private fun WeekdayChip(value: Int, selected: Int, enabled: Boolean, modifier: Modifier = Modifier, pick: () -> Unit) {
+    val active = value == selected
+    Box(
+        modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh)
+            .semantics { contentDescription = "周${weekdayLabels[value - 1]}" }
+            .selectable(selected = active, enabled = enabled, role = Role.RadioButton, onClick = pick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            weekdayLabels[value - 1],
+            fontSize = 14.sp,
+            lineHeight = 16.sp,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }

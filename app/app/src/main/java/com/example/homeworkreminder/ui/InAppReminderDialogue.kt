@@ -12,27 +12,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.homeworkreminder.data.HomeworkCache
 
 @Composable
 internal fun InAppReminderDialogue(batch: List<HomeworkCache.Entry>, dismiss: () -> Unit) {
-    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp), contentAlignment = Alignment.BottomCenter) {
-            Box(Modifier.matchParentSize().clickable(remember { MutableInteractionSource() }, null, onClick = dismiss)
-                .clearAndSetSemantics { })
-            Surface(
-                modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth().semantics { paneTitle = "作业临期提醒" },
-                shape = CardShape, color = MaterialTheme.colorScheme.surface,
-                shadowElevation = 8.dp,
-            ) {
+    AnimatedDialog(onDismiss = dismiss, alignment = Alignment.BottomCenter,
+        modifier = Modifier.safeDrawingPadding().padding(16.dp).widthIn(max = 520.dp)
+            .semantics { paneTitle = "作业临期提醒" }) {
                 Column(Modifier.clickable(remember { MutableInteractionSource() }, null, onClick = dismiss)
                     .padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("作业助手", Modifier.background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(50))
@@ -51,7 +42,5 @@ internal fun InAppReminderDialogue(batch: List<HomeworkCache.Entry>, dismiss: ()
                     TextButton(onClick = dismiss, modifier = Modifier.align(Alignment.End),
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary)) { Text("知道了 ▸") }
                 }
-            }
-        }
     }
 }

@@ -418,7 +418,7 @@ fun ScheduleScreen(
     } else {
         Column(modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Text("本周课表", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                TypewriterTitle("本周课表", Modifier.weight(1f))
                 if (review != null) TextButton(onClick = ::startEdit, enabled = !busy && editsReady) {
                     Text(if (edits.isNotEmpty()) "继续编辑" else "编辑")
                 }
@@ -522,19 +522,15 @@ fun ScheduleScreen(
     }
 
     if (discardAsk) {
-        AlertDialog(
-            onDismissRequest = { discardAsk = false },
-            title = { Text("放弃本周编辑？") },
-            text = { Text("这一周未保存的修改会丢失，课表回到上次保存的样子。") },
-            confirmButton = {
-                TextButton(onClick = ::discardEdits, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("放弃修改")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { discardAsk = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("继续编辑") }
-            },
-        )
+        AnimatedConfirmDialog(
+            title = "放弃本周编辑？",
+            onDismiss = { discardAsk = false },
+            dismissLabel = "继续编辑",
+            confirmLabel = "放弃修改",
+            onConfirm = ::discardEdits,
+        ) {
+            Text("这一周未保存的修改会丢失，课表回到上次保存的样子。")
+        }
     }
 
     calibration?.let { source ->

@@ -15,16 +15,23 @@ class HomeworkDotTest {
     private fun cache(vararg tasks: HomeworkTask, account: String = owner) =
         HomeworkCache.from(account, ChaoxingApi.Snapshot(1, tasks.toList()))
 
+    /** 生产默认窗口在测试模式下被放开，这里显式钉住 12 小时。 */
     private fun select(cache: HomeworkCache, clicked: Set<String> = emptySet(), account: String = owner) =
-        HomeworkDot.select(account, cache, now, clicked, HomeworkDot::cachedTarget)
+        HomeworkDot.select(account, cache, now, clicked, HOMEWORK_DOT_WINDOW_MS)
 
     @Test fun windowUsesExclusiveNowAndInclusiveTwelveHours() {
         val twelveHours = 43_200_000L
         val result = select(cache(task("boundary", now + twelveHours), task("inside", now + twelveHours - 60_000),
             task("outside", now + twelveHours + 60_000), task("expired", now - 1), task("now", now), task("unknown", 0)))
-        assertEquals(listOf("boundary" to now + twelveHours, "inside" to now + twelveHours - 60_000).map { (id, due) ->
+        assertEquals(listOf("inside" to now + twelveHours - 60_000, "boundary" to now + twelveHours).map { (id, due) ->
             HomeworkDot.clickedKey(owner, HomeworkCache.reminderKey(owner, id), due)
         }, result.hits.map { it.clickedKey })
+    }
+
+    @Test fun hitsAreSortedByDeadlineSoEachTapConsumesTheSoonest() {
+        val result = select(cache(task("late", now + 5_000), task("soon", now + 1_000), task("middle", now + 3_000)))
+        assertEquals(listOf(now + 1_000, now + 3_000, now + 5_000), result.hits.map { it.deadline })
+        assertEquals(HomeworkCache.reminderKey(owner, "soon"), result.hits.first().reminderId)
     }
 
     @Test fun onlyTodoCanAppearWithoutFilteringTheSnapshot() {
@@ -39,7 +46,7 @@ class HomeworkDotTest {
         assertEquals("fixture-reminder", entry.reminderId)
         assertEquals("UNKNOWN", entry.status)
         val snapshot = HomeworkCache(HomeworkCache.ownerKey(owner), 1, listOf(entry))
-        assertTrue(HomeworkDot.select(owner, snapshot, now, emptySet()) { target }.hits.isEmpty())
+        assertTrue(HomeworkDot.select(owner, snapshot, now, emptySet(), HOMEWORK_DOT_WINDOW_MS).hits.isEmpty())
     }
 
     @Test fun writePrunesExpiredHashesAndKeepsSeparateOwnerBucket() {
@@ -72,10 +79,15 @@ class HomeworkDotTest {
         assertFalse(snapshot.encode().contains("https://"))
     }
 
-    @Test fun sameDeadlineIsRememberedButRescheduledTaskReturns() {
+    @Test fun sameDeadlineIsRememberedButRescheduledToAnotherDayReturns() {
+        val day = 24 * 60 * 60 * 1000L
         val clicked = select(cache(task("same"))).hits.single().clickedKey
         assertTrue(select(cache(task("same")), setOf(clicked)).hits.isEmpty())
-        assertEquals(1, select(cache(task("same", now + 2)), setOf(clicked)).hits.size)
+        // 同一天内截止时间小幅漂移（年份未知时靠同步时刻推算）：仍然算已点，不能又冒出来。
+        assertTrue(select(cache(task("same", now + 60_000)), setOf(clicked)).hits.isEmpty())
+        // 改到另一天算新安排，重新参与浮点（放宽窗口，专门验键的变化）。
+        val later = cache(task("same", now + 2 * day))
+        assertEquals(1, HomeworkDot.select(owner, later, now, setOf(clicked), Long.MAX_VALUE).hits.size)
     }
 
     @Test fun ownerIsolatesCacheAndClickedKeys() {
@@ -89,36 +101,32 @@ class HomeworkDotTest {
         assertEquals("PHONE_DETAIL", HomeworkPage.routeLabel(target))
         assertEquals(target, HomeworkPage.mobileDetail(target))
         val restored = HomeworkCache.decode(cache(task("roundtrip")).encode())!!
-        assertEquals(target, select(restored).detailUrl)
+        assertEquals(HomeworkCache.reminderKey(owner, "roundtrip"), select(restored).hits.single().reminderId)
         assertNull(HomeworkPage.detailUrl("20", null, "fixture-work"))
         assertNull(HomeworkPage.detailUrl("20", "10", "not an id"))
     }
 
-    @Test fun legacyCacheNeedsTodoAndCanFallBackToList() {
+    @Test fun legacyCacheNeedsTodoToAppearAtAll() {
         // 老缓存没有 ID 也没有状态：即便能推导出目标，也不得弹出（无状态一律不当未交）。
         val legacy = HomeworkCache.decode("""{"owner":"${HomeworkCache.ownerKey(owner)}","courses":1,"tasks":[{"title":"fixture-task","courseName":"fixture-course","deadline":${now + 1},"deadlineText":"","reminderId":"fixture-reminder"}]}""")!!
-        assertNull(legacy.tasks.single().workId)
+        assertEquals("UNKNOWN", legacy.tasks.single().status)
         assertTrue(select(legacy).hits.isEmpty())
-        // 补上未交状态后，缺 ID 才是唯一剩下的冷启动障碍。
+        // 补上未交状态后就能参与浮点，定位只靠 reminderId。
         val legacyTodo = HomeworkCache.decode("""{"owner":"${HomeworkCache.ownerKey(owner)}","courses":1,"tasks":[{"title":"fixture-task","courseName":"fixture-course","deadline":${now + 1},"deadlineText":"","reminderId":"fixture-reminder","status":"TODO"}]}""")!!
-        assertNull(HomeworkDot.select(owner, legacyTodo, now, emptySet()) { null }.detailUrl)
-        assertEquals(target, HomeworkDot.select(owner, legacyTodo, now, emptySet()) { target }.detailUrl)
+        assertEquals("fixture-reminder", select(legacyTodo).hits.single().reminderId)
     }
 
-    @Test fun countsHitsAndRoutesByAvailableTarget() {
+    @Test fun countsHits() {
         val empty = select(cache())
         val single = select(cache(task("one")))
         val multiple = select(cache(task("one"), task("two")))
         assertEquals(0, empty.count)
-        assertFalse(empty.opensList)
-        assertNull(empty.detailUrl)
+        assertTrue(empty.hits.isEmpty())
         assertEquals(1, single.count)
-        assertFalse(single.opensList)
-        assertEquals(target, single.detailUrl)
+        assertEquals(HomeworkCache.reminderKey(owner, "one"), single.hits.single().reminderId)
         assertEquals(2, multiple.count)
-        assertTrue(multiple.opensList)
-        assertNull(multiple.detailUrl)
     }
+
     @Test fun effectiveDeadlinePrefersAbsoluteAndRequiresRemainingAndAnchor() {
         val entry = HomeworkCache.Entry("fixture-task", "fixture-course", 0, "")
         assertEquals(now + 10, HomeworkDot.effectiveDeadline(entry.copy(deadline = now + 10, remainingMillis = 20), now))
@@ -132,17 +140,17 @@ class HomeworkDotTest {
         val snapshot = HomeworkCache.from(owner, ChaoxingApi.Snapshot(1,
             listOf(task("remaining", deadline = 0).copy(remainingMillis = remaining)), now))
         val restored = requireNotNull(HomeworkCache.decode(snapshot.encode()))
-        fun evaluate(at: Long) = HomeworkDot.select(owner, restored, at, emptySet(), HomeworkDot::cachedTarget).hits.single()
+        fun evaluate(at: Long) = HomeworkDot.select(owner, restored, at, emptySet(), HOMEWORK_DOT_WINDOW_MS).hits.single()
         val first = evaluate(now + 60_000)
-        assertEquals(target, first.url)
+        assertEquals(HomeworkCache.reminderKey(owner, "remaining"), first.reminderId)
         assertEquals(now + remaining, first.deadline)
         assertEquals(first.clickedKey, evaluate(now + 120_000).clickedKey)
     }
 
-    @Test fun missingDetailTargetStillOpensList() {
+    @Test fun missingDetailUrlStillYieldsAHit() {
+        // 浮点只依赖 reminderId：没有详情地址也要能定位到列表卡片。
         val batch = select(cache(task("no-target").copy(mobileDetailUrl = null)))
         assertEquals(1, batch.count)
-        assertNull(batch.detailUrl)
-        assertTrue(batch.opensList)
+        assertEquals(HomeworkCache.reminderKey(owner, "no-target"), batch.hits.single().reminderId)
     }
 }

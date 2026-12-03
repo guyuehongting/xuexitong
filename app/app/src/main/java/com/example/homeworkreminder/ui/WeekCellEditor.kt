@@ -8,6 +8,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -95,16 +96,17 @@ internal fun WeekCellEditDialog(
 ) {
     var draft by remember(week, day, period) { mutableStateOf(prefill.draft) }
     val changed = draft.trimmed() != prefill.draft.trimmed()
-    AlertDialog(
-        shape = CardShape,
-        containerColor = MaterialTheme.colorScheme.surface,
-        onDismissRequest = dismiss,
-        title = { Text("第 $week 周 · ${WEEKDAYS.getOrElse(day - 1) { "" }} 第 $period 节") },
-        text = {
+    AnimatedDialog(onDismiss = dismiss) {
             Column(
-                Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState())
+                    .padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                Text(
+                    "第 $week 周 · ${WEEKDAYS.getOrElse(day - 1) { "" }} 第 $period 节",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
                 if (conflicts > 1) Text(
                     "这一格原有 $conflicts 门课重叠，保存后只保留下面这门。不做修改直接保存不会改动它。",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
@@ -132,14 +134,13 @@ internal fun WeekCellEditDialog(
                 TextButton(onClick = { draft = CellDraft() }, enabled = !draft.blank, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text("清空此格")
                 }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = dismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("取消") }
+                    TextButton(onClick = { confirm(draft) }, enabled = changed || !prefill.fromSavedEdit,
+                        modifier = Modifier.heightIn(min = 48.dp)) { Text("保存此格") }
+                }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = { confirm(draft) }, enabled = changed || !prefill.fromSavedEdit,
-                modifier = Modifier.heightIn(min = 48.dp)) { Text("保存此格") }
-        },
-        dismissButton = { TextButton(onClick = dismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("取消") } },
-    )
+    }
 }
 
 @Composable

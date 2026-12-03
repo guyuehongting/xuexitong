@@ -7,6 +7,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -62,14 +63,23 @@ private val AppType = Typography(
 internal val ControlShape = RoundedCornerShape(12.dp)
 internal val CardShape = RoundedCornerShape(16.dp)
 
+/** 选中强调色。与错误红区分：更亮、更中性，见 DESIGN.md「颜色」。 */
+internal val SelectionRed = Color(0xFFE0413D)
+internal val SelectionRedDark = Color(0xFFFF7A72)
+
 @Composable
-internal fun HomeworkTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = if (isSystemInDarkTheme()) Dark else Light,
-        typography = AppType,
-        shapes = Shapes(small = ControlShape, medium = CardShape, extraLarge = CardShape),
-        content = content,
-    )
+internal fun selectionAccent(): Color = if (isSystemInDarkTheme()) SelectionRedDark else SelectionRed
+
+@Composable
+internal fun HomeworkTheme(motionEnabled: Boolean = true, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalMotionEnabled provides motionEnabled) {
+        MaterialTheme(
+            colorScheme = if (isSystemInDarkTheme()) Dark else Light,
+            typography = AppType,
+            shapes = Shapes(small = ControlShape, medium = CardShape, extraLarge = CardShape),
+            content = content,
+        )
+    }
 }
 
 @Composable

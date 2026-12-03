@@ -1,7 +1,11 @@
 package com.example.homeworkreminder.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -16,6 +20,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -240,8 +245,23 @@ internal fun ScheduleGrid(
                                             continue
                                         }
                                         val (startTime, endTime) = timeLines(period)
+                                        val emptyInteraction = remember { MutableInteractionSource() }
+                                        val emptyPressed by emptyInteraction.collectIsPressedAsState()
+                                        val emptyScale by animateFloatAsState(
+                                            targetValue = if (emptyPressed && pressMotion) 0.94f else 1f,
+                                            animationSpec = AppSpring,
+                                            label = "empty cell press",
+                                        )
                                         Box(
-                                            cell.clickable { onCellEdit?.invoke(day, period) }
+                                            cell.clickable(
+                                                interactionSource = emptyInteraction,
+                                                indication = LocalIndication.current,
+                                            ) { onCellEdit?.invoke(day, period) }
+                                                .graphicsLayer { scaleX = emptyScale; scaleY = emptyScale }
+                                                .background(
+                                                    if (emptyPressed) colors.primary.copy(alpha = 0.08f) else Color.Transparent,
+                                                    RoundedCornerShape(10.dp),
+                                                )
                                                 .semantics { contentDescription = "${WEEKDAYS[index]} $startTime–$endTime，添加课程" },
                                             contentAlignment = Alignment.Center,
                                         ) {
@@ -306,6 +326,15 @@ private fun CourseTile(
     val colors = MaterialTheme.colorScheme
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
+    // 按下时轻微内缩，松手回弹；这是基础按压反馈，不受设置页总开关影响。
+    val pressInteraction = remember { MutableInteractionSource() }
+    val pressed by pressInteraction.collectIsPressedAsState()
+    val motion = pressMotion
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed && motion) 0.96f else 1f,
+        animationSpec = AppSpring,
+        label = "course tile press",
+    )
     val base = if (compact) 10f else 11f
     // 自动字号只向下让位，不超过常规基线，避免相邻卡片忽大忽小；
     // 再乘上底部一键调整的倍率，并限制在可读范围内。
@@ -347,7 +376,16 @@ private fun CourseTile(
 
     Surface(
         modifier = modifier.height(height).fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(
+                        interactionSource = pressInteraction,
+                        indication = LocalIndication.current,
+                        onClick = onClick,
+                    )
+                } else Modifier,
+            )
             .padding(1.dp),
         shape = RoundedCornerShape(12.dp),
         color = if (conflict) colors.errorContainer else courseTints[Math.floorMod(title.hashCode(), courseTints.size)],
@@ -379,8 +417,14 @@ private fun CourseTile(
 
 @Composable
 private fun CourseDetails(detail: List<ScheduleRecord>, week: Int, dismiss: () -> Unit) {
-    AlertDialog(shape = CardShape, containerColor = MaterialTheme.colorScheme.surface, onDismissRequest = dismiss, title = { Text(if (detail.size > 1) "重叠课程" else "课程详情") },
-        text = {
+    AnimatedDialog(onDismiss = dismiss) {
+        Column(Modifier.padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 8.dp)) {
+            Text(
+                if (detail.size > 1) "重叠课程" else "课程详情",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(12.dp))
             Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 detail.forEach { course ->
                     Text(course.name, style = MaterialTheme.typography.titleMedium)
@@ -391,5 +435,8 @@ private fun CourseDetails(detail: List<ScheduleRecord>, week: Int, dismiss: () -
                     if (detail.size > 1) HorizontalDivider()
                 }
             }
-        }, confirmButton = { TextButton(onClick = dismiss) { Text("关闭") } })
+            Spacer(Modifier.height(8.dp))
+            TextButton(onClick = dismiss, modifier = Modifier.align(Alignment.End)) { Text("关闭") }
+        }
+    }
 }

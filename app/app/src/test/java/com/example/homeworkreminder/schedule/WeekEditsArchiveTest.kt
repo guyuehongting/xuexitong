@@ -154,7 +154,8 @@ class WeekEditsArchiveTest {
         val store = MemoryWeekEditsStore()
         val archive = archive(store)
         assertTrue(runCatching { archive.fileName(source(), 0) }.isFailure)
-        assertTrue(runCatching { archive.fileName(source(), 9) }.isFailure)
+        // 课表只写到第 8 周，但学期下限被抬到 20 周：21 周才越界。
+        assertTrue(runCatching { archive.fileName(source(), 21) }.isFailure)
         assertTrue(runCatching { archive.fileName(source(id = "../etc"), 1) }.isFailure)
         assertEquals("built-in-1.json", archive.fileName(source(), 1))
     }

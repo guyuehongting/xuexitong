@@ -152,18 +152,24 @@ internal fun AccountScreen(
             }
         }
     }
-    if (confirmAdd) AlertDialog(
-        onDismissRequest = { confirmAdd = false }, title = { Text("切换账号") },
-        text = { Text("目前只保存了一个账号。切换需要先退出当前账号，再登录另一个账号；本机作业缓存会在退出时清除，学习通密码不受影响。是否继续？") },
-        confirmButton = {
-            TextButton(onClick = { confirmAdd = false; onAdd(onBack) }, enabled = !busy) { Text("继续") }
-        },
-        dismissButton = { TextButton(onClick = { confirmAdd = false }) { Text("取消") } },
-    )
-    if (confirm) AlertDialog(
-        onDismissRequest = { confirm = false }, title = { Text("退出登录") },
-        text = { Text("退出后本机保存的作业缓存、提醒设置和该账号记录会被清除，学习通密码不受影响。是否继续？") },
-        confirmButton = { TextButton(onClick = { confirm = false; onLogout(onBack) }, enabled = !busy) { Text("退出") } },
-        dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } },
-    )
+    if (confirmAdd) AnimatedConfirmDialog(
+        title = "切换账号",
+        onDismiss = { confirmAdd = false },
+        dismissLabel = "取消",
+        confirmLabel = "继续",
+        confirmEnabled = !busy,
+        onConfirm = { confirmAdd = false; onAdd(onBack) },
+    ) {
+        Text("目前只保存了一个账号。切换需要先退出当前账号，再登录另一个账号；本机作业缓存会在退出时清除，学习通密码不受影响。是否继续？")
+    }
+    if (confirm) AnimatedConfirmDialog(
+        title = "退出登录",
+        onDismiss = { confirm = false },
+        dismissLabel = "取消",
+        confirmLabel = "退出",
+        confirmEnabled = !busy,
+        onConfirm = { confirm = false; onLogout(onBack) },
+    ) {
+        Text("退出后本机保存的作业缓存、提醒设置和该账号记录会被清除，学习通密码不受影响。是否继续？")
+    }
 }

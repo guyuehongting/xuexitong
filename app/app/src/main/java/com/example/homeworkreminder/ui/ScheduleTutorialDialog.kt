@@ -28,8 +28,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 
 /** 获取课表文件的五步教程；目前只有文字，用户提供的截图后续按步骤插入。 */
 private val tutorialSteps = listOf(
@@ -42,14 +40,8 @@ private val tutorialSteps = listOf(
 
 @Composable
 internal fun ScheduleTutorialDialog(onDismiss: () -> Unit) {
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-            shape = CardShape,
-            tonalElevation = 6.dp,
-            color = MaterialTheme.colorScheme.surface,
-        ) {
-            Column(Modifier.padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 12.dp)) {
+    AnimatedDialog(onDismiss = onDismiss) {
+        Column(Modifier.padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         "如何获取课表文件",
@@ -95,7 +87,6 @@ internal fun ScheduleTutorialDialog(onDismiss: () -> Unit) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("知道了") }
                 }
-            }
         }
     }
 }

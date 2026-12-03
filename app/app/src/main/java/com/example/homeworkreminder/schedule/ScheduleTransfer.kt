@@ -120,7 +120,7 @@ internal object ScheduleImport {
                 }
             }
         }
-        return review(term, date?.toString(), total, records, mergeSchoolSlots = false)
+        return review(term, date?.toString(), total.coerceAtLeast(TERM_TOTAL_WEEKS), records, mergeSchoolSlots = false)
     }
 
     fun fromCells(cells: List<SchoolXls.Cell>, reference: ScheduleReview? = null): ScheduleReview {
@@ -175,7 +175,8 @@ internal object ScheduleImport {
         val actualTerm = term ?: inferredTerms.singleOrNull()?.let { "${it.take(4)}-${it.substring(4, 8)}-${it.last()}" }
             ?: throw ScheduleImportError("未能识别学期，请保留教务课表原始表头。")
         val metadata = reference?.takeIf { it.term == actualTerm }
-        return review(actualTerm, metadata?.termStart, maxOf(metadata?.totalWeeks ?: 1, inferred), records, true)
+        return review(actualTerm, metadata?.termStart,
+            maxOf(metadata?.totalWeeks ?: 1, inferred).coerceAtLeast(TERM_TOTAL_WEEKS), records, true)
     }
 
     fun parseWeeks(value: String, limit: Int): List<Int> {
@@ -252,7 +253,11 @@ internal object ScheduleImport {
                 row.copy(error = (otherIssues + periodIssue).joinToString("；"))
             }
         }
-        return review.copy(periods = schoolPeriodDtos(), records = withConflicts(records))
+        return review.copy(
+            totalWeeks = review.totalWeeks.coerceAtLeast(TERM_TOTAL_WEEKS),
+            periods = schoolPeriodDtos(),
+            records = withConflicts(records),
+        )
     }
 
     private fun withConflicts(arranged: List<ScheduleRecord>): List<ScheduleRecord> {

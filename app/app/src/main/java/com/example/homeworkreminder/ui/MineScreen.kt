@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.remember
 import com.example.homeworkreminder.data.Prefs
@@ -29,7 +30,6 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +64,8 @@ internal fun MineScreen(
     onHomeworkDotEnabledChange: (Boolean) -> Unit,
     autoSyncOnLaunch: Boolean,
     onAutoSyncOnLaunchChange: (Boolean) -> Unit,
+    motionEnabled: Boolean,
+    onMotionEnabledChange: (Boolean) -> Unit,
 ) {
     var accountPage by rememberSaveable { mutableStateOf(false) }
     if (accountPage) {
@@ -80,56 +82,58 @@ internal fun MineScreen(
     ) {
         Column(Modifier.widthIn(max = 600.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(20.dp)) {
             Surface(shape = CardShape, color = MaterialTheme.colorScheme.surface) {
-                MineRow(
+                SettingsRow(
                     listOfNotNull(profile?.name, profile?.school).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "学习通登录" },
                     listOfNotNull(maskPhone(profile?.phone), accountStatusText(signedIn, loginExpired).substringBefore("，")).joinToString(" · "),
                     icon = Icons.Outlined.Person to Color(0xFF6366F1),
                     onClick = { accountPage = true; onOpenAccount() },
                 )
             }
-            MineSection("作业") {
-                MineRow("作业小浮点", "显示即将截止的未交作业", icon = Icons.Outlined.Settings to Color(0xFF3B82F6), trailing = {
+            SettingsSection("作业") {
+                SettingsRow("作业小浮点", "显示即将截止的未交作业", icon = Icons.Outlined.Settings to Color(0xFF3B82F6), trailing = {
                     Switch(checked = homeworkDotEnabled, onCheckedChange = onHomeworkDotEnabledChange,
                         modifier = Modifier.semantics { contentDescription = "作业小浮点" })
                 })
                 HorizontalDivider()
-                MineRow("进入时自动刷新", "打开应用时自动同步一次作业", icon = Icons.Outlined.Settings to Color(0xFF3B82F6), trailing = {
+                SettingsRow("进入时自动刷新", "打开应用时自动同步一次作业", icon = Icons.Outlined.Settings to Color(0xFF3B82F6), trailing = {
                     Switch(checked = autoSyncOnLaunch, onCheckedChange = onAutoSyncOnLaunchChange,
                         modifier = Modifier.semantics { contentDescription = "进入时自动刷新" })
                 })
+                HorizontalDivider()
+                SettingsRow("界面动效", "标题浮现、骨架屏、列表淡入等过渡；按钮反馈始终保留", icon = Icons.Outlined.Settings to Color(0xFF3B82F6), trailing = {
+                    Switch(checked = motionEnabled, onCheckedChange = onMotionEnabledChange,
+                        modifier = Modifier.semantics { contentDescription = "界面动效" })
+                })
             }
-            MineSection("提醒") {
+            SettingsSection("提醒") {
                 ReminderControls(runtime, reminderError) { open ->
-                    MineRow("截止提醒设置", "通知栏与应用内提醒", icon = Icons.Outlined.Notifications to Color(0xFFF59E0B), onClick = open)
+                    SettingsRow("截止提醒设置", "通知栏与应用内提醒", icon = Icons.Outlined.Notifications to Color(0xFFF59E0B), onClick = open)
                 }
             }
-            MineSection("课表") {
-                MineRow("获取课表文件", icon = Icons.Outlined.DateRange to Color(0xFF10B981),
+            SettingsSection("课表") {
+                SettingsRow("获取课表文件", icon = Icons.Outlined.DateRange to Color(0xFF10B981),
                     onClick = { openSchedulePortal(context) })
             }
-            MineSection("关于") {
-                MineRow("应用版本", "${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）")
+            SettingsSection("关于") {
+                SettingsRow("应用版本", "${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）")
                 for (document in MineDocument.entries) {
                     HorizontalDivider()
-                    MineRow(document.title, icon = Icons.Outlined.Info to Color(0xFF64748B), onClick = { documentName = document.name })
+                    SettingsRow(document.title, icon = Icons.Outlined.Info to Color(0xFF64748B), onClick = { documentName = document.name })
                 }
             }
         }
     }
     MineDocument.entries.firstOrNull { it.name == documentName }?.let { document ->
-        AlertDialog(
-            onDismissRequest = { documentName = null },
-            title = { Text(document.title) },
-            text = {
-                Column(
-                    Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    document.paragraphs.forEach { Text(it) }
-                }
-            },
-            confirmButton = { TextButton(onClick = { documentName = null }) { Text("关闭") } },
-        )
+        AnimatedConfirmDialog(
+            title = document.title,
+            onDismiss = { documentName = null },
+            confirmLabel = "关闭",
+            onConfirm = { documentName = null },
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                document.paragraphs.forEach { Text(it) }
+            }
+        }
     }
 }
 
@@ -138,34 +142,6 @@ internal fun accountStatusText(signedIn: Boolean, loginExpired: Boolean): String
     loginExpired -> "登录已失效，点此重新登录"
     signedIn -> "已登录"
     else -> "未登录，点此登录"
-}
-
-@Composable
-private fun MineSection(title: String, content: @Composable () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            title, Modifier.padding(horizontal = 4.dp).semantics { heading() },
-            style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Surface(Modifier.fillMaxWidth(), shape = CardShape) { Column { content() } }
-    }
-}
-
-@Composable
-private fun MineRow(
-    title: String,
-    summary: String? = null,
-    icon: Pair<ImageVector, Color>? = null,
-    trailing: (@Composable () -> Unit)? = null,
-    onClick: (() -> Unit)? = null,
-) {
-    ListItem(
-        headlineContent = { Text(title) },
-        leadingContent = icon?.let { (image, tint) -> { Icon(image, contentDescription = null, tint = tint) } },
-        supportingContent = summary?.let { { Text(it) } },
-        trailingContent = trailing ?: onClick?.let { { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) } },
-        modifier = if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier,
-    )
 }
 
 private enum class MineDocument(val title: String, val paragraphs: List<String>) {

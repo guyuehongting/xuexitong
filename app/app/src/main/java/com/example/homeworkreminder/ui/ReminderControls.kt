@@ -103,12 +103,14 @@ internal fun ReminderControls(
         val current = state
         val app = inApp
         if (current == null || app == null) {
-            androidx.compose.material3.AlertDialog(
-                onDismissRequest = { show = false },
-                title = { Text("截止提醒") },
-                text = { Text(if (readFailed) "无法读取提醒设置，请重新打开应用。" else "正在读取提醒设置…") },
-                confirmButton = { TextButton(onClick = { show = false }) { Text("完成") } },
-            )
+            AnimatedConfirmDialog(
+                title = "截止提醒",
+                onDismiss = { show = false },
+                confirmLabel = "完成",
+                onConfirm = { show = false },
+            ) {
+                Text(if (readFailed) "无法读取提醒设置，请重新打开应用。" else "正在读取提醒设置…")
+            }
             return
         }
         val packageUri = Uri.fromParts("package", context.packageName, null)

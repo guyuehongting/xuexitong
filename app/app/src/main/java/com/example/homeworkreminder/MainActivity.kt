@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.List
 import androidx.compose.material.icons.outlined.DateRange
 import androidx.compose.material.icons.outlined.Person
 import com.example.homeworkreminder.ui.HomeworkTheme
+import com.example.homeworkreminder.ui.selectionAccent
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,6 +38,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.lifecycleScope
 import com.example.homeworkreminder.data.HomeworkCache
 import com.example.homeworkreminder.data.SubmittedMark
@@ -83,6 +85,7 @@ private var expiredLaunchAccount: String? = null
 
 class MainActivity : ComponentActivity() {
     private var autoSyncOnLaunch by mutableStateOf(true)
+    private var motionEnabled by mutableStateOf(true)
     @Volatile private var account: String? = null
     private var signedIn by mutableStateOf(false)
     private var loginExpired by mutableStateOf(false)
@@ -132,6 +135,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val prefs = Prefs.get(this)
         autoSyncOnLaunch = prefs.autoSyncOnLaunch()
+        motionEnabled = prefs.motionEnabled()
         homeworkDotEnabled = prefs.homeworkDotEnabled()
         reminders = ReminderRuntime.get(this)
         receiveReminder(intent)
@@ -164,7 +168,7 @@ class MainActivity : ComponentActivity() {
             syncHomework()
         }
         setContent {
-            HomeworkTheme {
+            HomeworkTheme(motionEnabled = motionEnabled) {
                 InAppReminderHost()
                 Surface(Modifier.fillMaxSize()) {
                     AppRoot(reminderTarget, scheduleEditing, { scheduleEditing = it }, dot = { openList ->
@@ -185,6 +189,11 @@ class MainActivity : ComponentActivity() {
                             onAutoSyncOnLaunchChange = { enabled ->
                                 if (prefs.setAutoSyncOnLaunch(enabled)) autoSyncOnLaunch = enabled
                                 else toast("未能保存自动刷新设置，请重试。")
+                            },
+                            motionEnabled = motionEnabled,
+                            onMotionEnabledChange = { enabled ->
+                                if (prefs.setMotionEnabled(enabled)) motionEnabled = enabled
+                                else toast("未能保存动效设置，请重试。")
                             },
                         )
                     }, schedule = { modifier, onImmersive ->
@@ -280,7 +289,6 @@ class MainActivity : ComponentActivity() {
         val prefs = Prefs.get(this)
         val owner = account
         val cache = snapshot
-        val liveDetails = details
         val ready = homeworkDotEnabled && resumed && signedIn && !loginExpired && !clearingReminderAccount
         val revision = homeworkDotRevision
         var now by androidx.compose.runtime.remember { mutableStateOf(System.currentTimeMillis()) }
@@ -297,12 +305,9 @@ class MainActivity : ComponentActivity() {
         }
         fun select(time: Long): HomeworkDot.Batch {
             if (!ready || owner == null || cache == null) return HomeworkDot.Batch(emptyList())
-            val targets = liveDetails?.targetsFor(cache).orEmpty()
-            return HomeworkDot.select(owner, cache, time, prefs.clickedHomeworkDots(owner)) { task ->
-                targets[task.reminderId] ?: HomeworkDot.cachedTarget(task)
-            }
+            return HomeworkDot.select(owner, cache, time, prefs.clickedHomeworkDots(owner))
         }
-        val batch = androidx.compose.runtime.remember(ready, owner, cache, liveDetails, now, revision) { select(now) }
+        val batch = androidx.compose.runtime.remember(ready, owner, cache, now, revision) { select(now) }
         HomeworkDotOverlay(batch, Modifier.fillMaxSize()) {
             if (owner == null || cache == null) return@HomeworkDotOverlay
             fun current() = signedIn && !loginExpired && homeworkDotEnabled && !clearingReminderAccount &&
@@ -314,15 +319,15 @@ class MainActivity : ComponentActivity() {
                 now = System.currentTimeMillis()
                 return@HomeworkDotOverlay
             }
-            val keys = clicked.hits.associate { it.clickedKey to it.deadline }
-            if (keys.isEmpty()) return@HomeworkDotOverlay
-            if (!prefs.markHomeworkDotsClicked(owner, keys, clickTime, ::current)) {
+            // 点一次只消掉一条：数字减一，并跳到那条作业的卡片。hits 已按截止时间升序。
+            val next = clicked.hits.firstOrNull() ?: return@HomeworkDotOverlay
+            if (!prefs.markHomeworkDotsClicked(owner, mapOf(next.clickedKey to next.deadline), clickTime, ::current)) {
                 toast("未能保存小浮点记录，请重试。")
                 return@HomeworkDotOverlay
             }
             homeworkDotRevision++
-            if (clicked.opensList) openList()
-            else clicked.detailUrl?.let { HomeworkWebActivity.openDetail(this, it, null, ::current) }
+            reminderTarget = next.reminderId
+            openList()
         }
     }
 
@@ -667,6 +672,7 @@ private fun AppRoot(
         bottomBar = {
             if (!immersive) Column {
                 val colors = MaterialTheme.colorScheme
+                val accent = selectionAccent()
                 HorizontalDivider(color = colors.outlineVariant)
                 NavigationBar(containerColor = colors.surface) {
                     listOf("作业" to Icons.Outlined.List, "课表" to Icons.Outlined.DateRange,
@@ -677,9 +683,12 @@ private fun AppRoot(
                             icon = { Icon(icon, contentDescription = null) },
                             label = { Text(label) },
                             colors = NavigationBarItemDefaults.colors(
-                                indicatorColor = colors.primaryContainer,
-                                selectedIconColor = colors.primary,
-                                selectedTextColor = colors.primary,
+                                // 不要胶囊底：图标看起来该是一个入口，而不是一个开关
+                                indicatorColor = Color.Transparent,
+                                selectedIconColor = accent,
+                                selectedTextColor = accent,
+                                unselectedIconColor = colors.onSurfaceVariant,
+                                unselectedTextColor = colors.onSurfaceVariant,
                             ),
                         )
                     }

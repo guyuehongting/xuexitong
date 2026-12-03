@@ -7,9 +7,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -50,69 +48,71 @@ internal fun ScheduleControls(
     val review = selected?.review
     val typography = MaterialTheme.typography
     val secondary = MaterialTheme.colorScheme.onSurfaceVariant
+    val needCheck = review?.let { it.anomalies + it.conflicts } ?: 0
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        if (review != null) {
-            FilledTonalButton(onClick = onAdjust, enabled = !busy && editsReady,
-                modifier = Modifier.heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.filledTonalButtonColors(containerColor = Color(0xFFE8F0FE),
-                    contentColor = MaterialTheme.colorScheme.primary)) { Text(if (hasEdits) "继续编辑本周课表" else "本周单次调课") }
+        if (review != null) SettingsSection("本周") {
+            SettingsRow(
+                title = if (hasEdits) "继续编辑本周课表" else "本周单次调课",
+                summary = if (hasCourses) null else if (review.placed == 0)
+                    "没有可预览的课程，可重新导入课表" else "本周没有排课，可直接编辑空格",
+                onClick = onAdjust.takeIf { !busy && editsReady },
+            )
             if (hasEdits) {
-                Column {
-                    Text("本周已编辑", style = typography.bodySmall, color = secondary)
-                    TextButton(onClick = onUndo, enabled = !busy && editsReady,
-                        modifier = Modifier.heightIn(min = 48.dp)) { Text("撤销本周编辑") }
-                }
-            }
-            if (!hasCourses) {
-                StatusText(if (review.placed == 0) "没有可预览的课程。可重新导入，或导出明细核对。" else "本周没有排课，可直接编辑空格。", false)
+                HorizontalDivider()
+                SettingsRow("撤销本周编辑", summary = "本周已编辑",
+                    onClick = onUndo.takeIf { !busy && editsReady })
             }
         }
-        HorizontalDivider()
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("课表数据", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            if (loginExpired) TextButton(onClick = onLogin, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("重新登录学习通（作业同步）")
-            }
-            error?.let { StatusText(it, true) }
-            exported?.let { StatusText("已导出\n$it", false) }
+        SettingsSection("课表数据") {
+            if (needCheck > 0) HintRow("$needCheck 条记录需核对，仍可导出", warn = true)
+            error?.let { HintRow(it, warn = true) }
+            exported?.let { HintRow("已导出\n$it") }
             operation?.let {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text(it, style = typography.bodySmall)
+                LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+                HintRow(it)
             }
-            DataActions(busy, if (review != null) "导出 Excel" else if (error == null) "读取课表" else "重试读取",
-                onImport, onExportOrReload)
+            SettingsRow("选课表文件", summary = "从本机选 Excel，导入后覆盖当前课表",
+                onClick = onImport.takeIf { !busy })
+            HorizontalDivider()
+            SettingsRow(if (review != null) "导出 Excel" else if (error == null) "读取课表" else "重试读取",
+                onClick = onExportOrReload.takeIf { !busy })
+        }
+        SettingsSection("导入与校准") {
+            if (loginExpired) {
+                SettingsRow("重新登录学习通", summary = "作业同步需要重新登录",
+                    onClick = onLogin.takeIf { !busy })
+                HorizontalDivider()
+            }
             // 获取文件与教程并排：都在系统浏览器里完成，App 不接触账号和页面。
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = onOpenCduPortal, enabled = !busy, modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
-                    Text("获取课表文件", fontSize = 14.sp)
-                }
-                TextButton(onClick = onTutorial, enabled = !busy, modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
-                    Text("获取教程", fontSize = 14.sp)
-                }
-            }
+            SettingsRow(
+                title = "获取课表文件",
+                summary = "在浏览器打开教务系统下载课表",
+                onClick = onOpenCduPortal.takeIf { !busy },
+                trailing = {
+                    OutlinedButton(onClick = onTutorial, enabled = !busy,
+                        modifier = Modifier.heightIn(min = 32.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    ) { Text("获取教程", fontSize = 12.sp, maxLines = 1) }
+                },
+            )
             if (review != null && review.termStart == null) {
-                StatusText("这份课表还没有开学日期，周次旁的日期无法显示。", false)
+                HintRow("这份课表还没有开学日期，周次旁的日期无法显示")
             }
             if (review != null && selected?.imported == true) {
-                TextButton(onClick = onCalibrate, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)) {
-                    Text(if (review.termStart == null) "校准本学期日期" else "重新校准本学期日期", fontSize = 14.sp)
-                }
+                HorizontalDivider()
+                SettingsRow(
+                    if (review.termStart == null) "校准本学期日期" else "重新校准本学期日期",
+                    summary = "用于推算每周起止日期",
+                    onClick = onCalibrate.takeIf { !busy },
+                )
             }
         }
-        if (review != null) Surface(
-            modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = MaterialTheme.shapes.medium,
-        ) {
-            Box(Modifier.padding(12.dp)) { ReviewSummary(review) }
-        }
-        if (selected != null) {
-            ControlMenu(sources.sortedByDescending { it.review.term }, { "${it.review.term} · ${it.label}" }, onSelectSource, Modifier.wrapContentWidth()) { show ->
-                TextButton(onClick = show, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp)) {
-                    Text("${selected.review.term} ▾", fontSize = 13.sp)
-                }
+        if (selected != null) SettingsSection("课表来源") {
+            ControlMenu(sources.sortedByDescending { it.review.term },
+                { "${it.review.term} · ${it.label}" }, onSelectSource, Modifier.fillMaxWidth()) { show ->
+                SettingsRow("当前学期", summary = "${selected.review.term} · ${selected.label}",
+                    onClick = show.takeIf { !busy })
             }
         }
     }
@@ -137,10 +137,17 @@ internal fun WeekNavigation(review: ScheduleReview, week: Int, today: LocalDate,
                     }
                 }
             }
+            // 「回本周」放在下一周左边：它紧贴周次，翻多了随手一点就回来；
+            // 固定宽度占位，避免它出现/消失时左右箭头跟着跳。
+            if (week != current) {
+                TextButton(onClick = { select(current) }, enabled = !busy,
+                    modifier = Modifier.width(56.dp).heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                ) { Text("回本周", fontSize = 13.sp, maxLines = 1, color = MaterialTheme.colorScheme.primary) }
+            } else {
+                Spacer(Modifier.width(56.dp))
+            }
             WeekArrow("›", "下一周", !busy && week < review.totalWeeks) { select(week + 1) }
-            if (week != current) TextButton(onClick = { select(current) }, enabled = !busy,
-                modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-            ) { Text("回本周", fontSize = 13.sp, maxLines = 1, color = MaterialTheme.colorScheme.primary) }
         }
     }
 }
@@ -168,78 +175,17 @@ private fun <T> ControlMenu(options: List<T>, label: (T) -> String, select: (T) 
     }
 }
 
-@Composable
-private fun DataActions(busy: Boolean, secondaryLabel: String, onImport: () -> Unit, onExportOrReload: () -> Unit) {
-    val density = LocalDensity.current
-    val measure = rememberTextMeasurer()
-    val style = MaterialTheme.typography.labelLarge
-    val textWidth = maxOf(measure.measure("选课表文件", style, maxLines = 1).size.width,
-        measure.measure(secondaryLabel, style, maxLines = 1).size.width)
-    val halfWidth = with(density) { textWidth.toDp() } + 24.dp
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        if (density.fontScale < 1.25f && maxWidth >= halfWidth * 2 + 12.dp) {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                DataAction("选课表文件", busy, true, onImport, Modifier.weight(1f))
-                DataAction(secondaryLabel, busy, false, onExportOrReload, Modifier.weight(1f))
-            }
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                DataAction("选课表文件", busy, true, onImport, Modifier.fillMaxWidth())
-                DataAction(secondaryLabel, busy, false, onExportOrReload, Modifier.fillMaxWidth())
-            }
-        }
-    }
-}
+private val controlShape = RoundedCornerShape(12.dp)
 
+/** 分组内的一行说明文字，不带底色块。 */
 @Composable
-private fun DataAction(label: String, busy: Boolean, primary: Boolean, action: () -> Unit, modifier: Modifier) {
-    val target = modifier.heightIn(min = 48.dp)
-    val shape = RoundedCornerShape(12.dp)
-    val padding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-    if (primary) Button(action, target, enabled = !busy, shape = shape, contentPadding = padding) {
-        Text(label, textAlign = TextAlign.Center)
-    } else OutlinedButton(action, target, enabled = !busy, shape = shape, contentPadding = padding) {
-        Text(label, textAlign = TextAlign.Center)
-    }
-}
-
-@Composable
-private fun StatusText(text: String, error: Boolean) {
-    val colors = MaterialTheme.colorScheme
-    Text(text, Modifier.fillMaxWidth().background(if (error) colors.errorContainer else colors.surfaceContainerHigh,
-        RoundedCornerShape(12.dp)).padding(12.dp), color = if (error) colors.onErrorContainer else colors.onSurface,
-        style = MaterialTheme.typography.bodyMedium)
-}
-
-@Composable
-private fun ReviewSummary(review: ScheduleReview) {
-    val issues = remember(review) { review.records.filter { it.status != "正常" } }
-    var visible by remember(review) { mutableIntStateOf(4) }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("核对结果", style = MaterialTheme.typography.titleMedium)
-        Row(Modifier.fillMaxWidth()) {
-            listOf("可排课" to review.placed, "异常" to review.anomalies, "冲突" to review.conflicts).forEach { (label, value) ->
-                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(value.toString(), fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-        if (review.duplicateCount > 0) Text("已去重 ${review.duplicateCount} 条", fontSize = 12.sp)
-        if (issues.isNotEmpty()) {
-            Text("部分记录需核对，仍可导出。核对明细会保留原文。", style = MaterialTheme.typography.bodySmall)
-            issues.take(visible).forEach { item ->
-                HorizontalDivider()
-                Column(Modifier.padding(vertical = 8.dp)) {
-                    Text("${item.status} · ${item.name.ifBlank { "未识别课程" }} ${item.dayLabel} ${item.periodLabel}", style = MaterialTheme.typography.labelLarge)
-                    Text(item.reasons, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (item.error.isNotEmpty()) Text(item.raw, style = MaterialTheme.typography.bodySmall, maxLines = 3,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                }
-            }
-            if (visible < issues.size) TextButton(onClick = { visible += 12 }, contentPadding = PaddingValues(horizontal = 0.dp)) { Text("查看更多（共 ${issues.size} 条）") }
-        }
-    }
+private fun HintRow(text: String, warn: Boolean = false) {
+    Text(
+        text,
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        style = MaterialTheme.typography.bodySmall,
+        color = if (warn) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 /**

@@ -47,7 +47,8 @@ class ScheduleTransferTest {
         assertEquals("星期日", cells.single { it.row == 1 && it.col == 8 }.text)
         val review = ScheduleImport.decode(bytes)
         assertEquals("2030-2031-1", review.term)
-        assertEquals(6, review.totalWeeks)
+        // 源表只有 6 周，导入后统一抬到学期下限 20 周。
+        assertEquals(20, review.totalWeeks)
         assertEquals(11, review.periods.size)
         assertEquals("20:20–21:05", review.periods.last().time)
         assertEquals(1, review.duplicateCount)

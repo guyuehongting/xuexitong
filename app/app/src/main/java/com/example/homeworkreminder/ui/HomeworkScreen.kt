@@ -6,6 +6,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -56,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -170,7 +173,8 @@ internal fun HomeworkScreen(
     }
     LaunchedEffect(highlighted) {
         if (highlighted != null) {
-            delay(500)
+            // 从通知或小浮点跳过来时会先滚动，高亮多停一会儿才能被看见。
+            delay(1_200)
             highlighted = null
         }
     }
@@ -192,17 +196,26 @@ internal fun HomeworkScreen(
             cacheAccountUnconfirmed = cacheAccountUnconfirmed,
             loginExpired = loginExpired,
         )
-        if (activeModule != null) {
-            HomeworkModule(activeModule, partitions[activeModule].orEmpty(), now, Modifier.weight(1f),
-                detailIds, detailPendingId, onOpenDetail)
+        // 骨架屏：手动刷新（当前是实时数据）或根本没有数据时出现；
+        // 启动时已有缓存则在缓存上同步，避免「缓存 → 骨架 → 列表」三段跳。
+        if (syncing && (!showingCache || tasks.isEmpty())) {
+            HomeworkSkeletonList(Modifier.weight(1f))
+        } else if (activeModule != null) {
+            AppearOnEnter(Modifier.weight(1f)) {
+                HomeworkModule(activeModule, partitions[activeModule].orEmpty(), now, Modifier.fillMaxSize(),
+                    detailIds, detailPendingId, onOpenDetail)
+            }
         } else if (groups.isEmpty() && reminderTarget != DEBUG_JOB_ID) {
-            HomeworkEmpty(snapshot, now, signedIn, syncing, onSync, onLogin, showingCache, Modifier.weight(1f))
+            AppearOnEnter(Modifier.weight(1f)) {
+                HomeworkEmpty(snapshot, now, signedIn, syncing, onSync, onLogin, showingCache, Modifier.fillMaxSize())
+            }
         } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
-            ) {
+            AppearOnEnter(Modifier.weight(1f)) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+                ) {
                 if (reminderTarget == DEBUG_JOB_ID) {
                     item {
                         HomeworkDebugNotice(onReminderTargetShown)
@@ -225,8 +238,36 @@ internal fun HomeworkScreen(
                         )
                     }
                 }
+                }
             }
         }
+    }
+}
+
+/**
+ * 内容首次出现时淡入并轻微上移，套在骨架屏 → 真实列表的切换上。
+ * 动效关闭时直接以终态渲染，不播任何动画。
+ */
+@Composable
+private fun AppearOnEnter(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val motion = motionAllowed
+    val progress = remember { Animatable(if (motion) 0f else 1f) }
+    LaunchedEffect(Unit) {
+        if (motion) progress.animateTo(1f, tween(durationMillis = 240, easing = FastOutSlowInEasing))
+    }
+    Box(modifier.graphicsLayer {
+        alpha = progress.value
+        translationY = (1f - progress.value) * 16f
+    }) { content() }
+}
+
+@Composable
+private fun HomeworkSkeletonList(modifier: Modifier = Modifier) {
+    Column(
+        modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        repeat(4) { SkeletonHomeworkCard() }
     }
 }
 
@@ -281,7 +322,7 @@ private fun HomeworkSummaryBar(
                 Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("作业", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                TypewriterTitle("作业", Modifier.weight(1f))
                 IconButton(onClick = onSync, enabled = !syncing) {
                     if (syncing) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -291,53 +332,22 @@ private fun HomeworkSummaryBar(
                 }
             }
             Text(
-                "${Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).format(summaryDateFormat)} · ${summaryCaption(snapshot, now, showingCache)}",
+                summaryCaption(snapshot, now, showingCache),
                 Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                HomeworkSection.entries.forEach { section ->
-                    androidx.compose.material3.FilterChip(
-                        modifier = Modifier.weight(1f), selected = section == selectedSection,
-                        onClick = { onOpenModule(section) },
-                        label = { Text("${section.label} ${partitions[section].orEmpty().size}") },
-                    )
-                }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            SectionTabRow(
+                labels = HomeworkSection.entries.map { it.label },
+                counts = HomeworkSection.entries.map { partitions[it].orEmpty().size },
+                selectedIndex = HomeworkSection.entries.indexOf(selectedSection),
+                onSelect = { onOpenModule(HomeworkSection.entries[it]) },
+                modifier = Modifier.padding(horizontal = 12.dp),
+            )
         }
     }
-}
-
-private val summaryDateFormat = DateTimeFormatter.ofPattern("M 月 d 日 · E", java.util.Locale.SIMPLIFIED_CHINESE)
-
-@Composable
-private fun SummaryCell(count: Int, label: String, color: Color, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Column(modifier.clickable(role = Role.Button, onClick = onClick).padding(vertical = 6.dp)) {
-        Text(
-            "$count ›",
-            modifier = Modifier.clearAndSetSemantics { contentDescription = "$label，$count 项，进入$label" },
-            style = MaterialTheme.typography.headlineSmall.copy(
-                fontSize = 24.sp,
-                fontWeight = FontWeight.SemiBold,
-                fontFeatureSettings = "tnum",
-            ),
-            color = color,
-            maxLines = 1,
-        )
-        Text(label, modifier = Modifier.clearAndSetSemantics {}, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-@Composable
-private fun SummaryDivider() {
-    Box(
-        Modifier.padding(horizontal = 10.dp).width(1.dp).height(24.dp)
-            .background(MaterialTheme.colorScheme.outlineVariant),
-    )
 }
 
 private fun summaryCaption(snapshot: HomeworkCache?, now: Long, showingCache: Boolean): String {
@@ -516,7 +526,7 @@ private fun HomeworkCard(
     )
     val border = when (visualBucket) {
         HomeworkBucket.Overdue -> BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f))
-        HomeworkBucket.Today -> BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.28f))
+        HomeworkBucket.Today -> BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f))
         else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     }
     val shape = RoundedCornerShape(14.dp)
@@ -592,8 +602,8 @@ private fun UrgencyChip(deadline: Long, now: Long, bucket: HomeworkBucket, submi
             foreground = MaterialTheme.colorScheme.onErrorContainer
         }
         HomeworkBucket.Today -> {
-            background = MaterialTheme.colorScheme.tertiaryContainer
-            foreground = MaterialTheme.colorScheme.onTertiaryContainer
+            background = MaterialTheme.colorScheme.errorContainer
+            foreground = MaterialTheme.colorScheme.onErrorContainer
         }
         HomeworkBucket.Unknown -> {
             background = MaterialTheme.colorScheme.surfaceContainer
@@ -669,7 +679,7 @@ private fun HomeworkEmpty(
 @Composable
 private fun bucketColor(bucket: HomeworkBucket): Color = when (bucket) {
     HomeworkBucket.Overdue -> MaterialTheme.colorScheme.error
-    HomeworkBucket.Today -> MaterialTheme.colorScheme.tertiary
+    HomeworkBucket.Today -> MaterialTheme.colorScheme.error
     HomeworkBucket.Week, HomeworkBucket.Completed -> MaterialTheme.colorScheme.primary
     HomeworkBucket.Later, HomeworkBucket.Unknown -> MaterialTheme.colorScheme.onSurfaceVariant
 }

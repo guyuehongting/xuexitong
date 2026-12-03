@@ -22,6 +22,7 @@ import com.example.homeworkreminder.BuildConfig
 import com.example.homeworkreminder.MainActivity
 import com.example.homeworkreminder.data.HomeworkCache
 import com.example.homeworkreminder.data.Prefs
+import com.example.homeworkreminder.data.TestMode
 import com.example.homeworkreminder.net.currentAccount
 import kotlinx.coroutines.CancellationException
 import java.io.IOException
@@ -68,7 +69,26 @@ internal class ReminderRuntime private constructor(private val context: Applicat
     )
 
     suspend fun refresh() = reminderOperation {
-        coordinator.update { it.copy(accountMarker = localOwner()) }
+        coordinator.update { state ->
+            // 测试模式：总开关强制打开，否则测试档位排不进去。
+            val settings = if (TestMode.alwaysTestReminders && !state.settings.enabled) {
+                state.settings.copy(enabled = true)
+            } else {
+                state.settings
+            }
+            state.copy(accountMarker = localOwner(), settings = settings)
+        }
+        if (TestMode.alwaysTestReminders) armTestReminders()
+    }
+
+    /** 测试模式：没有待发的测试档位时重排一次，约 30 秒、90 秒后各来一条通知。 */
+    private suspend fun armTestReminders() {
+        if (!canPostNotifications()) return
+        coordinator.update { state ->
+            val pending = state.slots.any { it.key.jobId == DEBUG_JOB_ID && !it.delivered }
+            if (!state.settings.enabled || pending) state
+            else state.copy(testDeadline = clock.nowMillis() + DEBUG_TEST_DURATION_MS)
+        }
     }
 
     suspend fun clearAccount() = reminderOperation {

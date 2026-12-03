@@ -4,6 +4,9 @@ import kotlinx.serialization.json.Json
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
+/** 一个学期固定 20 周：课表可能只排到第 13 周，但周次浏览仍应能翻到学期末。 */
+internal const val TERM_TOTAL_WEEKS = 20
+
 /** 一节时段，如 第1节 08:30–09:15 */
 data class Period(val n: Int, val time: String)
 
@@ -82,7 +85,7 @@ object ScheduleParser {
         return Schedule(
             term = dto.term,
             termStart = LocalDate.parse(dto.termStart, DateTimeFormatter.ISO_DATE),
-            totalWeeks = dto.totalWeeks,
+            totalWeeks = dto.totalWeeks.coerceAtLeast(TERM_TOTAL_WEEKS),
             periods = schoolPeriodDtos().map { Period(it.n, it.time) },
             lessons = lessons,
         )

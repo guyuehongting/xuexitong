@@ -66,6 +66,17 @@ class Prefs private constructor(context: Context) {
     }
 
     @Synchronized
+    internal fun motionEnabled(): Boolean = sp.getBoolean(KEY_MOTION_ENABLED, true)
+
+    @Synchronized
+    internal fun setMotionEnabled(enabled: Boolean): Boolean {
+        val previous = motionEnabled()
+        if (sp.edit().putBoolean(KEY_MOTION_ENABLED, enabled).commit()) return true
+        sp.edit().putBoolean(KEY_MOTION_ENABLED, previous).commit()
+        return false
+    }
+
+    @Synchronized
     internal fun clickedHomeworkDots(account: String): Set<String> =
         HomeworkDot.storedKeys(sp.getStringSet(HomeworkDot.storageKey(account), null).orEmpty())
 
@@ -167,6 +178,7 @@ class Prefs private constructor(context: Context) {
     companion object {
         private const val KEY_AUTO_SYNC_ON_LAUNCH = "auto_sync_on_launch"
         private const val KEY_HOMEWORK_DOT = "homework_dot_enabled"
+        private const val KEY_MOTION_ENABLED = "motion_enabled"
         private const val LEGACY_COOKIE_KEY = "cookie"
         private const val KEY_HOMEWORK_CACHE = "homework_snapshot"
         private const val KEY_HTML_HOMEWORK_CACHE = "homework_snapshot_html_v1"

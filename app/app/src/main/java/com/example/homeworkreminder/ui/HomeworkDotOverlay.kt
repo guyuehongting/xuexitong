@@ -1,6 +1,7 @@
 package com.example.homeworkreminder.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
@@ -38,8 +39,7 @@ internal fun HomeworkDotOverlay(batch: HomeworkDot.Batch, modifier: Modifier = M
         val size = 48.dp
         val width = with(LocalDensity.current) { (maxWidth - size).toPx().coerceAtLeast(0f) }
         val height = with(LocalDensity.current) { (maxHeight - size).toPx().coerceAtLeast(0f) }
-        val action = if (batch.opensList) "打开作业列表" else "打开作业详情"
-        val description = "${batch.count} 条即将截止的作业，$action"
+        val description = "${batch.count} 条即将截止的作业，在作业列表中定位"
         Box(
             Modifier.offset { IntOffset((x * width).roundToInt(), (y * height).roundToInt()) }
                 .size(size)
@@ -55,16 +55,16 @@ internal fun HomeworkDotOverlay(batch: HomeworkDot.Batch, modifier: Modifier = M
                 },
             contentAlignment = Alignment.Center,
         ) {
+            // 红圈灰底：圈是警示，底色和正文一致，数字读起来不跳。
             Box(
                 Modifier.size(size).clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                    .border(2.dp, MaterialTheme.colorScheme.error, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(batch.count.toString(), color = MaterialTheme.colorScheme.onPrimaryContainer,
+                Text(batch.count.toString(), color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
-            // Draw the indicator as a sibling, outside the circular background's clip.
-            Box(Modifier.align(Alignment.TopEnd).size(9.dp).background(MaterialTheme.colorScheme.error, CircleShape))
         }
     }
 }

@@ -4,11 +4,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -24,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.homeworkreminder.reminder.DEBUG_OFFSETS
@@ -55,14 +56,14 @@ internal fun ReminderSettingsDialog(
     var input by rememberSaveable { mutableStateOf("") }
     var help by rememberSaveable { mutableStateOf(false) }
     val minutes = input.toIntOrNull()?.takeIf { it in 1..MAX_OFFSET_MINUTES && it !in settings.offsets }
-    AlertDialog(
-        shape = CardShape,
-        containerColor = MaterialTheme.colorScheme.surface,
-        onDismissRequest = onClose,
-        title = { Text("截止提醒") },
-        confirmButton = { TextButton(onClick = onClose) { Text("完成") } },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    AnimatedDialog(onDismiss = onClose) {
+        Column(
+            Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())
+                .padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("截止提醒", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("通知栏提醒", modifier = Modifier.weight(1f))
                     Switch(checked = settings.enabled, enabled = !busy, onCheckedChange = onEnable)
@@ -137,6 +138,7 @@ internal fun ReminderSettingsDialog(
                 }
                 if (status != null) Text(status, style = MaterialTheme.typography.bodySmall)
             }
-        },
-    )
+            TextButton(onClick = onClose, modifier = Modifier.align(Alignment.End)) { Text("完成") }
+        }
+    }
 }
