@@ -24,7 +24,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.List
+import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.outlined.DateRange
 import androidx.compose.material.icons.outlined.Person
 import com.example.homeworkreminder.ui.HomeworkTheme
@@ -675,7 +675,7 @@ private fun AppRoot(
                 val accent = selectionAccent()
                 HorizontalDivider(color = colors.outlineVariant)
                 NavigationBar(containerColor = colors.surface) {
-                    listOf("作业" to Icons.Outlined.List, "课表" to Icons.Outlined.DateRange,
+                    listOf("作业" to Icons.AutoMirrored.Outlined.List, "课表" to Icons.Outlined.DateRange,
                         "我的" to Icons.Outlined.Person).forEachIndexed { index, (label, icon) ->
                         NavigationBarItem(
                             selected = tab == index,
