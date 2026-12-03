@@ -32,12 +32,6 @@ class ScheduleRepository(private val context: Context) {
             ?.takeIf { it.week == week && source.review.adjustedOccurrence(it) != null }
     }
 
-    internal suspend fun saveAdjustment(source: ScheduleSource, week: Int, adjustment: WeeklyAdjustment?) = withContext(Dispatchers.IO) {
-        require(adjustment == null || adjustment.week == week && source.review.adjustedOccurrence(adjustment) != null)
-        writeAtomically(adjustmentFile(source, week),
-            json.encodeToString(AdjustmentRecord.serializer(), AdjustmentRecord(adjustment)))
-    }
-
     /** 逐格编辑的存档：读写规则统一在 [WeekEditsArchive]，本地落地用 AtomicFile。 */
     private val weekEdits = WeekEditsArchive(
         store = AtomicFileWeekEditsStore(File(context.filesDir, EDITS)),
