@@ -182,7 +182,7 @@ internal fun HomeworkScreen(
         return
     }
     Column(modifier.fillMaxSize()) {
-        HomeworkSummaryBar(snapshot, partitions, now, syncing, onSync, showingCache) { module = it }
+        HomeworkSummaryBar(snapshot, partitions, now, syncing, onSync, showingCache, activeModule ?: HomeworkSection.PENDING) { module = it.takeUnless { section -> section == HomeworkSection.PENDING } }
         HomeworkNotice(
             snapshot = snapshot,
             syncing = syncing,
@@ -197,7 +197,10 @@ internal fun HomeworkScreen(
             cacheAccountUnconfirmed = cacheAccountUnconfirmed,
             loginExpired = loginExpired,
         )
-        if (groups.isEmpty() && reminderTarget != DEBUG_JOB_ID) {
+        if (activeModule != null) {
+            HomeworkModule(activeModule, partitions[activeModule].orEmpty(), now, Modifier.weight(1f),
+                detailIds, detailPendingId, onOpenDetail)
+        } else if (groups.isEmpty() && reminderTarget != DEBUG_JOB_ID) {
             HomeworkEmpty(snapshot, now, signedIn, syncing, onSync, onLogin, showingCache, Modifier.weight(1f))
         } else {
             LazyColumn(
@@ -309,7 +312,7 @@ private fun HomeworkSummaryBar(
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 HomeworkSection.entries.forEach { section ->
                     androidx.compose.material3.FilterChip(
-                        modifier = Modifier.weight(1f), selected = false,
+                        modifier = Modifier.weight(1f), selected = section == selectedSection,
                         onClick = { onOpenModule(section) },
                         label = { Text("${section.label} ${partitions[section].orEmpty().size}") },
                     )
