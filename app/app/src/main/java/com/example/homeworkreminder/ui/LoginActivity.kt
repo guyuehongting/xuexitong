@@ -39,10 +39,10 @@ class LoginActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme {
+            HomeworkTheme {
                 Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                        TextButton(onClick = { finish() }) { Text("返回作业") }
+                        WebHeader("登录学习通", ::finish)
                         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                         if (failed) {
                             TextButton(onClick = { browser?.loadUrl(LOGIN_URL) }) { Text("登录页面加载失败，重试") }

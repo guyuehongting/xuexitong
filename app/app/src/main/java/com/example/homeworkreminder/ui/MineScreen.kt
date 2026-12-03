@@ -11,7 +11,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
+import androidx.compose.material3.Surface
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.remember
+import com.example.homeworkreminder.data.Prefs
+import com.example.homeworkreminder.data.maskPhone
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -60,28 +64,22 @@ internal fun MineScreen(
             onLogin, onAddAccount, onSwitchAccount, onLogout, modifier)
         return
     }
+    val context = LocalContext.current
+    val profile = remember(context, accountUid, accountPage) { accountUid?.let(Prefs.get(context)::cachedAccountProfile) }
     var documentName by rememberSaveable { mutableStateOf<String?>(null) }
     Column(
         modifier = modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Column(Modifier.widthIn(max = 600.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("作业提醒", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
-                Text("私测版 · 非学习通官方应用", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            MineSection("账号") {
+            Surface(shape = CardShape, color = MaterialTheme.colorScheme.surface) {
                 MineRow(
-                    "学习通登录",
-                    accountStatusText(signedIn, loginExpired).substringBefore("，"),
+                    listOfNotNull(profile?.name, profile?.school).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "学习通登录" },
+                    listOfNotNull(maskPhone(profile?.phone), accountStatusText(signedIn, loginExpired).substringBefore("，")).joinToString(" · "),
                     onClick = { accountPage = true; onOpenAccount() },
                 )
             }
-            MineSection("提醒") {
-                ReminderControls(runtime, reminderError) { open ->
-                    MineRow("截止提醒设置", "管理系统通知和应用内提醒", onClick = open)
-                }
-                HorizontalDivider()
+            MineSection("作业") {
                 MineRow("作业小浮点", "显示即将截止的未交作业", trailing = {
                     Switch(checked = homeworkDotEnabled, onCheckedChange = onHomeworkDotEnabledChange,
                         modifier = Modifier.semantics { contentDescription = "作业小浮点" })
@@ -91,6 +89,11 @@ internal fun MineScreen(
                     Switch(checked = autoSyncOnLaunch, onCheckedChange = onAutoSyncOnLaunchChange,
                         modifier = Modifier.semantics { contentDescription = "进入时自动刷新" })
                 })
+            }
+            MineSection("提醒") {
+                ReminderControls(runtime, reminderError) { open ->
+                    MineRow("截止提醒设置", "通知栏与应用内提醒", onClick = open)
+                }
             }
             MineSection("关于") {
                 MineRow("应用版本", "${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）")
@@ -132,7 +135,7 @@ private fun MineSection(title: String, content: @Composable () -> Unit) {
             title, Modifier.padding(horizontal = 4.dp).semantics { heading() },
             style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Card(Modifier.fillMaxWidth()) { content() }
+        Surface(Modifier.fillMaxWidth(), shape = CardShape) { Column { content() } }
     }
 }
 
