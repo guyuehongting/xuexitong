@@ -31,7 +31,7 @@ internal data class AccountSlot(
         fun decode(value: String?): AccountSlot? {
             val raw = value ?: return null
             if (raw.isEmpty()) return null
-            val parts = splitKeepingEmpty(raw, FIELD)
+            val parts = raw.split(FIELD)
             if (parts.size != 6) return null
             val uid = unescape(parts[0])?.takeIf { it.isNotBlank() } ?: return null
             val savedAt = parts[4].toLongOrNull() ?: return null
@@ -52,7 +52,7 @@ internal data class AccountSlot(
         fun decodeSlots(value: String?): List<AccountSlot> {
             val raw = value ?: return emptyList()
             if (raw.isEmpty()) return emptyList()
-            return splitKeepingEmpty(raw, RECORD).mapNotNull { decode(it) }
+            return raw.split(RECORD).mapNotNull { decode(it) }
         }
 
         private fun encodeCookies(cookies: Map<String, String>): String =
@@ -63,7 +63,7 @@ internal data class AccountSlot(
         private fun decodeCookies(raw: String): Map<String, String>? {
             if (raw.isEmpty()) return emptyMap()
             val result = LinkedHashMap<String, String>()
-            for (entry in splitKeepingEmpty(raw, COOKIE_ENTRY)) {
+            for (entry in raw.split(COOKIE_ENTRY)) {
                 if (entry.isEmpty()) continue
                 val index = entry.indexOf(COOKIE_PAIR)
                 if (index < 0) return null
@@ -121,20 +121,6 @@ internal data class AccountSlot(
                 i += 2
             }
             return sb.toString()
-        }
-
-        /** 保留末尾空字段的分割（Kotlin 的 split 会丢掉尾部空串，这里不能丢）。 */
-        private fun splitKeepingEmpty(text: String, separator: Char): List<String> {
-            val out = ArrayList<String>()
-            var start = 0
-            for (i in text.indices) {
-                if (text[i] == separator) {
-                    out.add(text.substring(start, i))
-                    start = i + 1
-                }
-            }
-            out.add(text.substring(start))
-            return out
         }
 
         private const val FIELD = '\u001F'
