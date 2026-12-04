@@ -146,9 +146,23 @@ internal fun ReminderControls(
             },
             onBattery = { open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri)) },
             onTest = if (BuildConfig.DEBUG) ({
-                change {
+                // 不要因为前置条件不满足就把按钮置灰又不解释：点下来先说清楚缺什么，需要权限就直接请求。
+                if (!allowed) {
+                    status = "测试提醒需要通知权限，已在系统里弹出授权请求。"
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        androidx.core.content.ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                    ) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    else open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                } else change {
+                    val wasEnabled = state?.settings?.enabled == true
+                    if (!wasEnabled) runtime.setSettings { it.copy(enabled = true) }
                     val submitted = runtime.debugTest()
-                    status = if (submitted) "已排两档测试提醒。" else "测试未排程，请检查总开关和系统通知。"
+                    status = when {
+                        submitted && !wasEnabled -> "已打开提醒总开关，并排了两档测试提醒。"
+                        submitted -> "已排两档测试提醒。"
+                        else -> "测试未排程：系统通知被关闭，请到系统设置里允许本应用发通知。"
+                    }
                     refreshPermissions()
                 }
             }) else null,

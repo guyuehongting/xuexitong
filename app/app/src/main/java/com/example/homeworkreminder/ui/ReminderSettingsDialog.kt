@@ -127,7 +127,8 @@ internal fun ReminderSettingsDialog(
                     TextButton(onClick = onBattery) { Text("打开应用系统设置") }
                 }
                 if (onTest != null) {
-                    Button(onClick = onTest, enabled = settings.enabled && notificationsAllowed && !busy, modifier = Modifier.padding(top = 4.dp)) {
+                    // 前置条件不满足也让点：点了才知道缺什么，总比干按没反应好。
+                    Button(onClick = onTest, enabled = !busy, modifier = Modifier.padding(top = 4.dp)) {
                         Text("排两档测试提醒")
                     }
                     val delayLabels = DEBUG_OFFSETS.joinToString("和") { offset ->
