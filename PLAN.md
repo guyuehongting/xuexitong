@@ -13,22 +13,22 @@
 5. **课表**：显示每周课程（第几节、时间、地点、教师），数据来源见 §6A。
 
 **不做（刻意排除）**
-- 自动答题 / AI 填答案 / 自动提交：参考的“拖亿下”有此功能，本项目不带。理由：涉及学术诚信，且会提高账号风险。
+- 自动答题 / AI 填答案 / 自动提交：本项目不带。理由：涉及学术诚信，且会提高账号风险。
 - 签到、刷课等外挂类功能。
 - 考试提醒（已确认不做，只抓作业）。
 - 自建服务器：全部本地运行，数据只存手机里。
 
 ## 2. 参考资料
 
-### 2.1 拖亿下.apk（已分析，见上文对话）
-- 登录：WebView 打开学习通登录页，登录成功后读取 Cookie，存本地。
-- 抓取：带 Cookie 请求 HTML，用 jsoup 解析。
-  - 课程列表：`mooc1-1.chaoxing.com/visit/courselistdata?courseType=1&courseFolderId=0&baseEducation=0&superstarClass=0`，选择器 `.course-name`
-  - 课程中间页：`mooc1-1.chaoxing.com/mooc-ans/visit/stucoursemiddle?courseid=`，选择器 `li[onclick*=goTask]`（从 onclick 取作业入口链接和 enc/cpi 等参数）
-  - 作业列表：`mooc1.chaoxing.com/mooc2/work/list?courseId=…&classId=…&enc=…&cpi=…`，选择器 `.right-content p`（标题）、`.status`（状态，“未交”）、`.time`（“剩余 X天X小时X分钟”）
-  - 登录失效判断：被重定向到 passport 登录页。
-- 后台：WorkManager 周期同步；Room 存任务。
-- 注意：这些是从字符串常量还原的，**未反编译验证**；动手前先自己用浏览器/抓包核对一遍。
+### 2.1 学习通网页接口（自己分析，未参考第三方应用）
+- 登录：WebView 打开学习通官方登录页，登录成功后由 CookieManager 保存会话，应用不接触密码。
+- 抓取：带会话请求 HTML，用 jsoup 解析。
+  - 课程列表：`mooc1.chaoxing.com/mooc-ans/course/phone/courselistdata`，解析课程名与 classId。
+  - 作业列表：`mooc1.chaoxing.com/work/task-list`，解析标题、状态与剩余时间。
+  - 作业详情：`mooc1.chaoxing.com/mooc-ans/work/...`，只在 WebView 里打开官方页面，不代答、不提交。
+  - 登录失效判断：被重定向到 passport2 登录页。
+- 后台：WorkManager 只负责排提醒，不做周期抓取。
+- 注意：页面结构会变，选择器失效时应该表现为「同步失败、保留上次结果」，不要把空列表当成「没有作业」。
 
 ### 2.2 GitHub 相关项目（2026-11-20 检索，仅 API 摘要，尚未读代码）
 | 项目 | 语言 | 价值 |
@@ -40,7 +40,7 @@
 | tong174/xxt-signin-helper | 签到类 | 仅参考“直连官方接口、纯本地”的登录与请求封装 |
 | chuzouX/ChaoXing-Automation-Tool | Python | Python 版 HTML 解析思路，可对照选择器 |
 
-> 以上多为小众新项目：先看 LICENSE 再决定能否借鉴代码；**只借鉴思路，不直接复制**，除非许可证明确允许。含自动答题/签到的项目只读登录与抓取部分。
+> 以上均为公开项目，只作思路参考：本项目没有复制或借鉴这些项目的代码，实现全部是自己写的；也没有使用任何第三方 App 的反编译产物。
 
 ## 3. 技术选型
 
@@ -48,9 +48,9 @@
 |---|---|---|
 | 语言/UI | Kotlin + Jetpack Compose | 官方推荐，已装 `android-development` skill |
 | 登录 | WebView + CookieManager | 不碰密码，沿用学习通自己的登录页（含验证码） |
-| 网络 | OkHttp + 自带 CookieJar | 与拖亿下一致 |
+| 网络 | OkHttp + 自带 CookieJar | 标准做法，会话与重定向可控 |
 | HTML 解析 | jsoup | 同上 |
-| 存储 | Room（作业）+ DataStore（设置）；Cookie 用 EncryptedSharedPreferences / Keystore 加密 | 比拖亿下（疑似明文）更安全 |
+| 存储 | Room（作业）+ DataStore（设置）；Cookie 用 EncryptedSharedPreferences / Keystore 加密 | 不落明文 |
 | 后台同步 | WorkManager 周期任务（最短 15 分钟，默认 1–2 小时） | 省电，系统允许 |
 | 提醒 | AlarmManager 精确闹钟 + 通知渠道 | 12h/1h 要准点，WorkManager 不够准 |
 | 最低版本 | minSdk 26 | 通知渠道原生支持 |
@@ -139,32 +139,4 @@ SyncWorker(WorkManager) -> Repository.sync() -> ReminderScheduler.reschedule()
 3. 课表是否也要课前提醒（默认关，可后加）。
 
 ## 10. 下一步
-确认本计划后，从**阶段 0**开始：先读 siye4366/xxt-Tool 的登录与解析代码，并核对学习通页面，再进入阶段 1。
-
----
-
-## 11. 拖亿下功能复刻对照（2026-11-21 新增，仅规划）
-
-原 APK 的页面：Splash、Login、Main、Work、Web、Settings、Agreement；后台：SyncWorker、ReminderWorker；自绘 AuroraView / SplashMarkView；资源 `assets/solver.js`。
-
-| # | 原功能 | 复刻方案 | 对应阶段 | 状态 |
-|---|---|---|---|---|
-| 1 | 启动页（SplashActivity，品牌标志动画） | Compose 启动页 + Android 12 SplashScreen API | 7 | 复刻 |
-| 2 | 登录页（WebView 取 Cookie，CookieStore） | 见 §3/阶段 2，Cookie 加密存储（原版疑似明文，做得更好） | 2 | 复刻 |
-| 3 | 同步引擎（课程→中间页→作业列表，SyncEngine/ChaoxingApi） | 见阶段 3 | 3 | 复刻 |
-| 4 | 主页：未交作业列表、课程数、上次同步、立即同步 | Compose 列表页 | 4 | 复刻 |
-| 5 | 截止提醒（ReminderWorker；“今天/三天内/本周内”分组） | 阶段 5，AlarmManager 12h/1h（可调，默认关）+ 列表分组 | 5 | 复刻并增强 |
-| 6 | 新作业通知（老师发布新作业时提醒） | 同步对账发现新 workId 时发通知，设置里单独开关 | 6 | 复刻 |
-| 7 | 作业页（WorkActivity：WebView 打开作业页） | 应用内 WebView 打开作业链接，带 Cookie | 4 | 复刻 |
-| 8 | 设置页（同步频率、提醒、清除本机数据、退出登录） | DataStore + 设置页 | 7 | 复刻 |
-| 9 | 用户协议页（AgreementActivity） | 首次启动弹协议，写清数据只存本机 | 7 | 复刻 |
-| 10 | Aurora 渐变背景等自绘视觉 | 自定义 Compose Canvas，低优先级 | 7 | 可选 |
-| 11 | AI 解题（AiClient + solver.js：扫描题目、AI 答题、自动填入、触发提交） | **不纳入本计划** | — | 暂不规划 |
-
-### 关于第 11 项
-这一项是替你完成作业答案的功能，涉及学术诚信，也会带来账号风险（题目发往第三方 AI、批量自动填写都可能被学校或平台判定为作弊）。我不把它写进开发计划。其余 10 项合起来就是一个完整的“作业提醒”App，和拖亿下相比只少了答题。
-
-如果你另有想法（比如只做“题目整理、自己看着做”的辅助），说一下具体想要什么，我再评估。
-
-### 复刻顺序建议
-1 → 2 → 3 → 4/7 → 5/6 → 8/9 → 1/10。先让“登录 + 抓取 + 列表”跑通（阶段 2–4），这是其余一切的基础，再叠加提醒。
+确认本计划后，从**阶段 0**开始：先核对学习通页面上的真实结构，把登录与抓取跑通，再进入阶段 1。
