@@ -134,6 +134,11 @@ private val weekDraftSaver: Saver<List<WeeklyCellEdit>?, String> = Saver(
     },
 )
 
+private fun ScheduleReview?.recordsWithEdits(week: Int, edits: List<WeeklyCellEdit>): List<ScheduleRecord> =
+    this?.let { review ->
+        runCatching { review.withWeekEdits(week, edits) }.getOrElse { review.inWeek(week) }
+    }.orEmpty()
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ScheduleScreen(
@@ -400,7 +405,7 @@ fun ScheduleScreen(
     val today = now.toLocalDate()
     val shownEdits = draft ?: edits
     val active = remember(review, selectedWeek, shownEdits) {
-        review?.let { r -> runCatching { r.withWeekEdits(selectedWeek, shownEdits) }.getOrElse { r.inWeek(selectedWeek) } }.orEmpty()
+        review.recordsWithEdits(selectedWeek, shownEdits)
     }
     val weekRecords = remember(review, selectedWeek) { review?.inWeek(selectedWeek).orEmpty() }
     val editing = draft != null
@@ -460,9 +465,7 @@ fun ScheduleScreen(
             ) { shownWeek ->
                 // 两层同时在场时各算各的，否则退场那层会拿新旧周的课配上旧周的日期。
                 val layerRecords = remember(review, shownWeek, shownEdits) {
-                    review?.let { r ->
-                        runCatching { r.withWeekEdits(shownWeek, shownEdits) }.getOrElse { r.inWeek(shownWeek) }
-                    }.orEmpty()
+                    review.recordsWithEdits(shownWeek, shownEdits)
                 }
                 ScheduleGrid(
                     review, layerRecords, shownWeek, now, Modifier.fillMaxSize(),
