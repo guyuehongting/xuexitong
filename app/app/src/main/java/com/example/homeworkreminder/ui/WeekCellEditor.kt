@@ -10,9 +10,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.homeworkreminder.schedule.ScheduleRecord
+import com.example.homeworkreminder.schedule.SchoolPeriods
 import com.example.homeworkreminder.schedule.WEEKDAYS
 import com.example.homeworkreminder.schedule.WeeklyCellEdit
 import java.time.format.DateTimeFormatter
@@ -82,6 +84,30 @@ internal object WeekEditDraft {
     /** 字号微调：从自动开始先落到中间值，之后每次 ±1 并夹在 8–16。 */
     fun step(size: Int?, delta: Int): Int =
         if (size == null) MID_SIZE_SP else (size + delta).coerceIn(MIN_SIZE_SP, MAX_SIZE_SP)
+
+    /**
+     * 把这一格的内容铺到同一天相邻的节次：up 格向上、down 格向下，超出 1..lastPeriod 的部分截掉。
+     * 三项都空时不铺——复制空值等于连着删几格，容易误伤。
+     */
+    fun spread(
+        edits: List<WeeklyCellEdit>,
+        day: Int,
+        period: Int,
+        input: CellDraft,
+        up: Int,
+        down: Int,
+        lastPeriod: Int,
+    ): List<WeeklyCellEdit> {
+        val cell = input.trimmed()
+        if (cell.blank || (up <= 0 && down <= 0)) return edits
+        val from = (period - up).coerceAtLeast(1)
+        val to = (period + down).coerceAtMost(lastPeriod)
+        val others = edits.filterNot { it.day == day && it.period in from..to }
+        val added = (from..to).map {
+            WeeklyCellEdit(day, it, cell.name, cell.room, cell.teacher, cell.titleSizeSp, cell.roomSizeSp)
+        }
+        return (others + added).sortedWith(compareBy({ it.day }, { it.period }))
+    }
 }
 
 @Composable
@@ -92,9 +118,15 @@ internal fun WeekCellEditDialog(
     prefill: CellPrefill,
     conflicts: Int,
     dismiss: () -> Unit,
-    confirm: (CellDraft) -> Unit,
+    confirm: (CellDraft, up: Int, down: Int) -> Unit,
 ) {
     var draft by remember(week, day, period) { mutableStateOf(prefill.draft) }
+    // 复制范围用文本保存：空和 0 都算不复制，输入时允许暂时为空。
+    var upText by remember(week, day, period) { mutableStateOf("") }
+    var downText by remember(week, day, period) { mutableStateOf("") }
+    val up = upText.toIntOrNull() ?: 0
+    val down = downText.toIntOrNull() ?: 0
+    val spreading = !draft.blank && (up > 0 || down > 0)
     val changed = draft.trimmed() != prefill.draft.trimmed()
     AnimatedDialog(onDismiss = dismiss) {
             Column(
@@ -134,10 +166,30 @@ internal fun WeekCellEditDialog(
                 TextButton(onClick = { draft = CellDraft() }, enabled = !draft.blank, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text("清空此格")
                 }
+                HorizontalDivider()
+                Text("复制到相邻节次", style = MaterialTheme.typography.bodyMedium)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        upText, { upText = it.filter(Char::isDigit).take(2) },
+                        label = { Text("向上几格") },
+                        modifier = Modifier.weight(1f), singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                    OutlinedTextField(
+                        downText, { downText = it.filter(Char::isDigit).take(2) },
+                        label = { Text("向下几格") },
+                        modifier = Modifier.weight(1f), singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                }
+                Text(
+                    "不填或填 0 表示不复制。会把上面填写的内容写到同一天相邻的节次，超出第 1–${SchoolPeriods.count} 节的部分自动截掉。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = dismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("取消") }
-                    TextButton(onClick = { confirm(draft) }, enabled = changed || !prefill.fromSavedEdit,
-                        modifier = Modifier.heightIn(min = 48.dp)) { Text("保存此格") }
+                    TextButton(onClick = { confirm(draft, up, down) }, enabled = changed || spreading || !prefill.fromSavedEdit,
+                        modifier = Modifier.heightIn(min = 48.dp)) { Text(if (spreading) "保存并复制" else "保存此格") }
                 }
             }
     }

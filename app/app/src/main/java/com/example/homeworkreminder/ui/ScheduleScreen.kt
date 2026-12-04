@@ -547,8 +547,13 @@ fun ScheduleScreen(
             prefill = prefill,
             conflicts = occupants.size,
             dismiss = { cellTarget = null },
-            confirm = { cell ->
-                val next = WeekEditDraft.merge(shownEdits, day, period, cell, prefill, occupants)
+            confirm = { cell, up, down ->
+                // 填了复制格数就铺到相邻节次；清空时只清这一格，不往旁边传播。
+                val next = if (up > 0 || down > 0) {
+                    WeekEditDraft.spread(shownEdits, day, period, cell, up, down, SchoolPeriods.count)
+                } else {
+                    WeekEditDraft.merge(shownEdits, day, period, cell, prefill, occupants)
+                }
                 cellTarget = null
                 // 确认一格就落盘：不点顶栏按钮、直接划掉或退出也不会丢。
                 if (next != shownEdits) editCell(next)
