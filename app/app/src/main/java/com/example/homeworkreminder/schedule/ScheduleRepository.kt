@@ -48,12 +48,6 @@ class ScheduleRepository(private val context: Context) {
     internal suspend fun saveWeekEdits(source: ScheduleSource, week: Int, edits: List<WeeklyCellEdit>) =
         withContext(Dispatchers.IO) { weekEdits.save(source, week, edits) }
 
-    private fun readStored(file: AtomicFile): String? = try {
-        file.openRead().bufferedReader().use { it.readText() }
-    } catch (_: java.io.FileNotFoundException) {
-        null
-    }
-
     private fun adjustmentFile(source: ScheduleSource, week: Int) = AtomicFile(weekPath(ADJUSTMENTS, source, week))
 
     private fun weekPath(folder: String, source: ScheduleSource, week: Int): File {
@@ -148,16 +142,18 @@ class ScheduleRepository(private val context: Context) {
 
 /** 用 AtomicFile 落地：写失败不留半截文件，读取时自动回退到上一次的 .bak。 */
 private class AtomicFileWeekEditsStore(private val folder: File) : WeekEditsStore {
-    override fun read(name: String): String? = try {
-        AtomicFile(File(folder, name)).openRead().bufferedReader().use { it.readText() }
-    } catch (_: java.io.FileNotFoundException) {
-        null
-    }
+    override fun read(name: String): String? = readStored(AtomicFile(File(folder, name)))
 
     override fun write(name: String, text: String) {
         if (!folder.isDirectory && !folder.mkdirs()) throw IOException("无法建立课表编辑目录。")
         writeAtomically(AtomicFile(File(folder, name)), text)
     }
+}
+
+private fun readStored(file: AtomicFile): String? = try {
+    file.openRead().bufferedReader().use { it.readText() }
+} catch (_: java.io.FileNotFoundException) {
+    null
 }
 
 private fun writeAtomically(file: AtomicFile, text: String) {
