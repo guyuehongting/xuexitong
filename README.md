@@ -1,9 +1,62 @@
-# 作业提醒
+# cy学习通
 
-Android 应用：查看本地课表、同步学习通未完成作业，并按可配置档位发送截止通知。提醒默认关闭；WorkManager 只负责调度通知，目前不会周期性抓取新作业。
+Android 本地应用：看课表、同步学习通未完成作业、按截止时间发通知。所有数据只存本机，不建服务器、不保存平台密码。
 
-## 本地构建
+非官方应用，与学习通、学校及教务系统没有隶属或合作关系。
 
-使用 JDK 17 和 Android SDK 35。在 `app` 目录运行 `./gradlew assembleDebug`（Windows PowerShell 用 `./gradlew.bat assembleDebug`），单测任务为 `testDebugUnitTest`。
+## 功能
 
-为了保护个人数据，仓库不包含真实课表、教务导出、签名密钥、登录数据或 APK。若要使用内置课表，请在构建前将你自己的课表 JSON 放到仓库根目录，命名为 `schedule.json`，构建任务会把它复制进 APK。没有这份数据时，内置课表无法加载。不要上传含真实课表的 APK。依赖原始真实课表的本地回归用例也不在远端仓库中。
+**作业**：在应用内 WebView 完成学习通官方登录并保存会话，抓取各课程未完成作业，按「已过期 / 24 小时内 / 7 天内 / 更晚 / 待确认」分组，显示剩余时间。同步失败时保留上次结果。
+
+**课表**：周网格、周次切换、单元格编辑、教务 Excel（`.xls`）导入。首次使用需校准「今天在第几周、星期几」，由此倒推整学期日期。
+
+**提醒**：默认关闭，档位可调（默认截止前 12 小时和 1 小时），由 WorkManager 调度通知。App 不周期抓取，提醒依据本地已有的作业数据。
+
+刻意不做：自动答题、自动提交、签到、刷课、考试提醒。
+
+## 隐私
+
+- 没有自建数据接收服务，不上传账号、作业或课表；依赖里没有广告、统计或崩溃上报 SDK。
+- 登录信息由用户在 WebView 里输入，应用不经手也不保存密码；会话 Cookie 由 WebView 管理，按账号存在本机。
+- 仓库不含真实课表、教务导出、登录数据、签名密钥或 APK。依赖真实课表的本地回归用例同样不在仓库里。
+
+界面内的《用户协议》和《隐私声明》是完整版本。
+
+## 构建
+
+JDK 17 + Android SDK 35。
+
+```bash
+cd app
+./gradlew.bat assembleDebug      # Windows
+./gradlew assembleDebug          # macOS / Linux
+./gradlew.bat testDebugUnitTest  # 单元测试
+```
+
+产物在 `app/app/build/outputs/apk/debug/app-debug.apk`。
+
+**内置课表**：构建时会把仓库根目录的 `schedule.json` 复制进 APK。这份文件含真实课表，已被 `.gitignore` 排除，所以全新克隆的仓库没有它——此时内置课表不可用，需要在应用里导入教务 Excel 或手工编辑。不要把含真实课表的 APK 上传到任何地方。
+
+## 目录
+
+```
+app/app/src/main/java/com/example/homeworkreminder/
+  ui/         Compose 界面（作业 / 课表 / 我的）
+  net/        学习通抓取、HTML 解析、同步
+  schedule/   课表模型、周次计算、xls 导入
+  reminder/   通知渠道与 WorkManager 调度
+  data/       本机存储
+  sync/       同步编排
+docs/         设计规范、重设计方案、调研与计划
+tools/        开发期脚本（Node / PowerShell）
+```
+
+`DESIGN.md` 是界面规范，改 UI 前先读；`PLAN.md` 是产品范围。
+
+## 版本
+
+`0.1.22`（versionCode 23），minSdk 26 / targetSdk 35，Kotlin + Jetpack Compose。
+
+## 免责
+
+同步、课表和提醒都是辅助信息：网页改版、缓存、网络异常或系统省电策略都可能让数据滞后或缺失。与学校、学习通公布的内容不一致时，以后者为准。重要的截止时间建议另设备忘。
