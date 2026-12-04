@@ -66,6 +66,7 @@ internal fun ScheduleGrid(
     onCellEdit: ((Int, Int) -> Unit)? = null,
     cellEdits: List<WeeklyCellEdit> = emptyList(),
     textScale: Float = 1f,
+    onImport: (() -> Unit)? = null,
     controls: @Composable () -> Unit,
 ) {
     if (review == null) {
@@ -75,18 +76,43 @@ internal fun ScheduleGrid(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             controls()
-            Spacer(Modifier.height(48.dp))
+            Spacer(Modifier.height(40.dp))
             Image(
                 painter = painterResource(R.drawable.ic_empty_schedule),
                 contentDescription = null,
                 modifier = Modifier.width(120.dp),
             )
-            Spacer(Modifier.height(20.dp))
-            Text("还没有课表", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(16.dp))
             Text(
-                "打开右上角「更多」→「导入课表」，选教务导出的 Excel（.xls）或应用导出的 JSON。导入后可以校准本学期开学日期。",
+                "页面正在修复中，请稍后重试",
                 style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(18.dp))
+            Text(
+                "403 Forbidden",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                "nginx",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            if (onImport != null) {
+                Spacer(Modifier.height(28.dp))
+                OutlinedButton(onClick = onImport, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("导入课表")
+                }
+                Spacer(Modifier.height(4.dp))
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "支持教务导出的 Excel（.xls）或本应用导出的 JSON。导入后可以校准本学期开学日期。",
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )

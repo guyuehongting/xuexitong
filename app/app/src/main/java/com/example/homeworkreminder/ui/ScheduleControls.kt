@@ -68,6 +68,7 @@ internal fun ScheduleControls(
     onOpenCduPortal: () -> Unit,
     onTutorial: () -> Unit,
     onCalibrate: () -> Unit,
+    onPeriodTimes: () -> Unit,
     onLogin: () -> Unit,
 ) {
     val review = selected?.review
@@ -101,6 +102,12 @@ internal fun ScheduleControls(
             HorizontalDivider()
             SettingsRow(if (review != null) "导出 Excel" else if (error == null) "读取课表" else "重试读取",
                 onClick = onExportOrReload.takeIf { !busy })
+            HorizontalDivider()
+            SettingsRow(
+                "上课时间",
+                summary = "所有周共用，可改每节的上下课时间",
+                onClick = onPeriodTimes.takeIf { !busy },
+            )
         }
         SettingsSection("导入与校准") {
             if (loginExpired) {

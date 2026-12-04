@@ -168,22 +168,19 @@ internal fun WeekCellEditDialog(
                 }
                 HorizontalDivider()
                 Text("复制到相邻节次", style = MaterialTheme.typography.bodyMedium)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(
-                        upText, { upText = it.filter(Char::isDigit).take(2) },
-                        label = { Text("向上几格") },
-                        modifier = Modifier.weight(1f), singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    )
-                    OutlinedTextField(
-                        downText, { downText = it.filter(Char::isDigit).take(2) },
-                        label = { Text("向下几格") },
-                        modifier = Modifier.weight(1f), singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CountField("上", upText) { upText = it }
+                    Text("节", style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.width(14.dp))
+                    CountField("下", downText) { downText = it }
+                    Text("节", style = MaterialTheme.typography.bodyMedium)
                 }
                 Text(
-                    "不填或填 0 表示不复制。会把上面填写的内容写到同一天相邻的节次，超出第 1–${SchoolPeriods.count} 节的部分自动截掉。",
+                    "0 表示不复制。会把上面填写的内容写到同一天相邻的节次，超出第 1–${SchoolPeriods.count} 节的部分自动截掉。",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -193,6 +190,19 @@ internal fun WeekCellEditDialog(
                 }
             }
     }
+}
+
+@Composable
+private fun CountField(label: String, value: String, change: (String) -> Unit) {
+    Text(label, style = MaterialTheme.typography.bodyMedium)
+    OutlinedTextField(
+        value, { change(it.filter(Char::isDigit).take(2)) },
+        modifier = Modifier.width(60.dp),
+        singleLine = true,
+        placeholder = { Text("0", style = MaterialTheme.typography.bodyMedium) },
+        textStyle = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+    )
 }
 
 @Composable
@@ -221,6 +231,7 @@ internal fun WeekEditTopBar(
     saving: Boolean,
     notice: String?,
     cancel: () -> Unit,
+    periods: () -> Unit,
     save: () -> Unit,
 ) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 2.dp) {
@@ -237,6 +248,10 @@ internal fun WeekEditTopBar(
                         )
                     }
                 }
+                TextButton(onClick = periods, enabled = !saving, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("作息", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Spacer(Modifier.width(4.dp))
                 Button(onClick = save, enabled = !saving, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(if (saving) "保存中…" else "保存")
                 }

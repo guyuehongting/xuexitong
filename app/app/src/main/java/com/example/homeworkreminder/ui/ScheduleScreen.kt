@@ -176,6 +176,7 @@ fun ScheduleScreen(
     var tutorial by remember { mutableStateOf(false) }
     var calibration by remember { mutableStateOf<ScheduleSource?>(null) }
     var manualImport by remember { mutableStateOf(false) }
+    var periodTimes by remember { mutableStateOf(false) }
     var calibrationError by remember { mutableStateOf<String?>(null) }
     var calibrating by remember { mutableStateOf(false) }
     var textScale by remember { mutableFloatStateOf(repo.gridTextScale()) }
@@ -416,6 +417,7 @@ fun ScheduleScreen(
                 saving = editSaving,
                 notice = editNotice,
                 cancel = ::requestExitEdit,
+                periods = { periodTimes = true },
                 save = ::finishEdit,
             )
             ScheduleGrid(
@@ -467,6 +469,7 @@ fun ScheduleScreen(
                     onCellEdit = null,
                     cellEdits = edits,
                     textScale = textScale,
+                    onImport = if (review == null) {{ open.launch(arrayOf("*/*")) }} else null,
                     controls = {},
                 )
             }
@@ -529,6 +532,10 @@ fun ScheduleScreen(
                             calibrationError = null
                             calibration = selected
                         },
+                        onPeriodTimes = {
+                            more = false
+                            periodTimes = true
+                        },
                         onLogin = onLogin,
                     )
             }
@@ -571,6 +578,19 @@ fun ScheduleScreen(
         ) {
             Text("这一周未保存的修改会丢失，课表回到上次保存的样子。")
         }
+    }
+
+    if (periodTimes) {
+        PeriodTimesDialog(
+            dismiss = { periodTimes = false },
+            save = { rows ->
+                // 改回和学校一致的作息就不落存档，下次读到的仍是默认。
+                val custom = rows?.takeUnless { it == SchoolPeriods.defaultTimes() }
+                PeriodTimesStore.save(context, custom)
+                SchoolPeriods.applyCustom(custom)
+                periodTimes = false
+            },
+        )
     }
 
     calibration?.let { source ->

@@ -28,6 +28,8 @@ import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.outlined.DateRange
 import androidx.compose.material.icons.outlined.Person
 import com.example.homeworkreminder.ui.HomeworkTheme
+import com.example.homeworkreminder.schedule.PeriodTimesStore
+import com.example.homeworkreminder.schedule.SchoolPeriods
 import com.example.homeworkreminder.ui.selectionAccent
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -133,6 +135,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 作息要先于任何界面读取，课表时间列、当前节高亮和讲解都靠它。
+        SchoolPeriods.applyCustom(PeriodTimesStore.load(this))
         val prefs = Prefs.get(this)
         autoSyncOnLaunch = prefs.autoSyncOnLaunch()
         motionEnabled = prefs.motionEnabled()
