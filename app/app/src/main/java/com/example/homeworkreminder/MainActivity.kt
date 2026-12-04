@@ -658,7 +658,8 @@ private fun AppRoot(
     schedule: @Composable (Modifier, (Boolean) -> Unit) -> Unit,
     homework: @Composable (Modifier) -> Unit,
 ) {
-    var tab by rememberSaveable { mutableStateOf(0) }
+    // 默认落在课表：课表是每天看得最多的页，作业靠小浮点和通知提醒
+    var tab by rememberSaveable { mutableStateOf(1) }
     // 外部提醒只回作业页：先退出课表编辑态，避免留下被隐藏的 tab
     LaunchedEffect(reminderTarget) {
         if (reminderTarget != null) {
