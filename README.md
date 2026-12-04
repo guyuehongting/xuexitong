@@ -43,9 +43,9 @@ app/app/build/outputs/apk/debug/app-debug.apk
 
 装到手机：`adb install -r app/app/build/outputs/apk/debug/app-debug.apk`。
 
-**仓库里没有 APK，也不提供下载。** 开源仓库只放源码，`.gitignore` 排除了所有 `.apk` / `.aab`。本机构建的包会把真实课表打进 `assets/schedule.json`，这种包只适合自己装，不要发给别人、不要上传到任何地方。
+**仓库里没有 APK，也不提供下载。** 开源仓库只放源码，`.gitignore` 排除了所有 `.apk` / `.aab`。默认构建出来的包不带任何课表，可以随便装；但如果你在根目录放了自己的 `schedule.json`，构建会把私人课表打进 `assets/`，那种包只适合自己用，不要发给别人。
 
-**内置课表**：构建时会把仓库根目录的 `schedule.json` 复制进 APK。这份文件含真实课表，已被 `.gitignore` 排除，所以全新克隆的仓库没有它——此时内置课表不可用，需要在应用里导入教务 Excel 或手工编辑。
+**内置课表是可选的**：根目录有 `schedule.json` 就复制进 APK，没有就不带，应用显示「还没有课表」并提示导入。这个文件含真实课表，被 `.gitignore` 排除，所以全新克隆的仓库没有它——这是刻意的：默认分发的应该是空课表。
 
 ## 目录
 

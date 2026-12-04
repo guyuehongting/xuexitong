@@ -65,7 +65,19 @@ internal fun ScheduleGrid(
     controls: @Composable () -> Unit,
 ) {
     if (review == null) {
-        Column(modifier.verticalScroll(rememberScrollState())) { controls() }
+        // 没有任何课表时这里就是整个页面，直接说清楚下一步怎么做，不留一片空白。
+        Column(
+            modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            controls()
+            Text("还没有课表", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "打开右上角「更多」→「导入课表」，选教务导出的 Excel（.xls）或应用导出的 JSON。导入后可以校准本学期开学日期。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         return
     }
     val colors = MaterialTheme.colorScheme

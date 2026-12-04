@@ -39,10 +39,20 @@ android {
     }
 }
 
-// 构建前把根目录 schedule.json（课表唯一真源）复制进 assets，避免两份数据漂移
-val syncScheduleJson by tasks.registering(Copy::class) {
-    from(rootProject.projectDir.parentFile.resolve("schedule.json"))
-    into(layout.projectDirectory.dir("src/main/assets"))
+// 内置课表是可选的：根目录有 schedule.json 就复制进 assets，没有就确保不带。
+// 个人课表不入仓库，所以默认构建出来的应用是空课表，由用户自己导入。
+val syncScheduleJson by tasks.registering {
+    val source = rootProject.projectDir.parentFile.resolve("schedule.json")
+    val target = layout.projectDirectory.file("src/main/assets/schedule.json").asFile
+    doLast {
+        if (source.isFile) {
+            target.parentFile.mkdirs()
+            source.copyTo(target, overwrite = true)
+        } else {
+            // 上一次构建留下的副本也不能带走，否则新包会带着别人的课表。
+            target.delete()
+        }
+    }
 }
 
 tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(syncScheduleJson) }

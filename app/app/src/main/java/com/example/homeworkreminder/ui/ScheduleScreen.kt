@@ -332,7 +332,8 @@ fun ScheduleScreen(
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            error = "未能读取本地课表，请重试或选择课表文件。"
+            // 没有内置课表又没有本地导入时也会走到这里，不是出错；主区域会提示怎么导入。
+            error = "本地课表读取失败，可在「更多」里重新导入。"
         } finally {
             loadingSources = false
             operation = null
