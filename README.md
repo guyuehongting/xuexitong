@@ -54,7 +54,13 @@ cd app
 ./gradlew.bat testDebugUnitTest  # 单元测试
 ```
 
-## APK 位置
+## 下载安装
+
+去 [Releases](https://github.com/guyuehongting/xuexitong/releases) 下载最新的 `app-release.apk`，传到手机安装即可（Android 8.0 及以上，允许「安装未知来源应用」）。
+
+源码仓库本身不放 APK：`.gitignore` 排除了所有 `.apk` / `.aab`，安装包只作为 Release 附件分发。安装包用自己的 key 签名，不通过 Google Play，也不会上架任何应用商店。
+
+## 自己构建
 
 构建完成后，产物在：
 
@@ -64,7 +70,7 @@ app/app/build/outputs/apk/debug/app-debug.apk
 
 装到手机：`adb install -r app/app/build/outputs/apk/debug/app-debug.apk`。
 
-**仓库里没有 APK，也不提供下载。** 开源仓库只放源码，`.gitignore` 排除了所有 `.apk` / `.aab`。默认构建出来的包不带任何课表，可以随便装；但如果你在根目录放了自己的 `schedule.json`，构建会把私人课表打进 `assets/`，那种包只适合自己用，不要发给别人。
+默认构建出来的包不带任何课表，可以随便装；但如果你在根目录放了自己的 `schedule.json`，构建会把私人课表打进 `assets/`，那种包只适合自己用，不要发给别人。
 
 **内置课表是可选的**：根目录有 `schedule.json` 就复制进 APK，没有就不带，应用显示「还没有课表」并提示导入。这个文件含真实课表，被 `.gitignore` 排除，所以全新克隆的仓库没有它——这是刻意的：默认分发的应该是空课表。
 
