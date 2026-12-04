@@ -25,7 +25,7 @@ class ScheduleRepository(private val context: Context) {
     private fun writeCatalog(value: ScheduleCatalog) =
         writeAtomically(catalog, json.encodeToString(ScheduleCatalog.serializer(), value))
 
-    internal suspend fun readAdjustment(source: ScheduleSource, week: Int): WeeklyAdjustment? = withContext(Dispatchers.IO) {
+    private suspend fun readAdjustment(source: ScheduleSource, week: Int): WeeklyAdjustment? = withContext(Dispatchers.IO) {
         readStored(adjustmentFile(source, week))
             ?.let { text -> runCatching { json.decodeFromString<AdjustmentRecord>(text) }.getOrNull() }
             ?.adjustment
@@ -120,12 +120,6 @@ class ScheduleRepository(private val context: Context) {
 
     internal suspend fun exportDocument(uri: Uri, source: ScheduleSource, week: Int): String =
         writeWorkbook(uri, source.review, week, source.review.withWeekEdits(week, readWeekEdits(source, week)))
-
-    internal suspend fun exportDocument(uri: Uri, source: ScheduleReview, week: Int, edits: List<WeeklyCellEdit>): String =
-        writeWorkbook(uri, source, week, source.withWeekEdits(week, edits))
-
-    internal suspend fun exportDocument(uri: Uri, source: ScheduleReview, week: Int): String =
-        writeWorkbook(uri, source, week, null)
 
     private suspend fun writeWorkbook(uri: Uri, source: ScheduleReview, week: Int, weekRecords: List<ScheduleRecord>?): String = withContext(Dispatchers.IO) {
         // Build the workbook before writing to the chosen document.
