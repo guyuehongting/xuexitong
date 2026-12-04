@@ -1,5 +1,6 @@
 package com.example.homeworkreminder.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
@@ -22,17 +23,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.homeworkreminder.R
 import com.example.homeworkreminder.schedule.ScheduleRecord
 import com.example.homeworkreminder.schedule.ScheduleReview
 import com.example.homeworkreminder.schedule.SchoolPeriods
@@ -65,17 +69,26 @@ internal fun ScheduleGrid(
     controls: @Composable () -> Unit,
 ) {
     if (review == null) {
-        // 没有任何课表时这里就是整个页面，直接说清楚下一步怎么做，不留一片空白。
+        // 没有任何课表时这里就是整个页面：图形在上，一句结论，再给下一步怎么做。
         Column(
             modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             controls()
+            Spacer(Modifier.height(48.dp))
+            Image(
+                painter = painterResource(R.drawable.ic_empty_schedule),
+                contentDescription = null,
+                modifier = Modifier.width(120.dp),
+            )
+            Spacer(Modifier.height(20.dp))
             Text("还没有课表", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
             Text(
                 "打开右上角「更多」→「导入课表」，选教务导出的 Excel（.xls）或应用导出的 JSON。导入后可以校准本学期开学日期。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
             )
         }
         return
