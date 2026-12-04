@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 图标背景：熊猫原图是纯白底，这里跟着用白，避免边框出现色差 -->
+    <color name="ic_launcher_background">#FFFFFFFF</color>
+</resources>

@@ -165,6 +165,8 @@ internal fun WeekNavigation(review: ScheduleReview, week: Int, today: LocalDate,
     val weeks = remember(review.totalWeeks) { (1..review.totalWeeks).toList() }
     Column {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            // 左侧补上「回本周」那个 56dp，与右侧等宽，中间的周次才落在屏幕正中
+            Spacer(Modifier.width(56.dp))
             WeekArrow("‹", "上一周", !busy && week > 1) { select(week - 1) }
             ControlMenu(weeks, { if (it == current) "回本周 · 第 $it 周" else "第 $it 周" }, select, Modifier.weight(1f)) { show ->
                 TextButton(onClick = show, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
