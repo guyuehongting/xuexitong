@@ -1,6 +1,7 @@
 package com.example.homeworkreminder.reminder
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -13,11 +14,8 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import androidx.work.ExistingWorkPolicy
-import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.await
-import androidx.work.workDataOf
 import com.example.homeworkreminder.BuildConfig
 import com.example.homeworkreminder.MainActivity
 import com.example.homeworkreminder.data.HomeworkCache
@@ -26,7 +24,6 @@ import com.example.homeworkreminder.data.TestMode
 import com.example.homeworkreminder.net.currentAccount
 import kotlinx.coroutines.CancellationException
 import java.io.IOException
-import java.util.concurrent.TimeUnit
 
 internal const val EXTRA_REMINDER_JOB = "reminder.job"
 internal const val EXTRA_OFFSET = "reminder.offset"
@@ -38,6 +35,7 @@ private const val URGENT_CHANNEL = "deadline_urgent"
 internal class ReminderRuntime private constructor(private val context: Application) {
     private val clock = Clock(System::currentTimeMillis)
     private val store = ReminderStore(context)
+    private val alarms = context.getSystemService(AlarmManager::class.java)
     private val work by lazy { WorkManager.getInstance(context) }
     private val notifications = context.getSystemService(NotificationManager::class.java)
     val states get() = store.states
@@ -51,6 +49,13 @@ internal class ReminderRuntime private constructor(private val context: Applicat
 
     fun notificationsAllowed(): Boolean = NotificationManagerCompat.from(context).areNotificationsEnabled()
 
+    /**
+     * Android 12 起精确闹钟属于需要用户授权的特殊权限，被关掉时只能退到不精确的闹钟（可能晚几分钟）。
+     * 界面用它来决定要不要提示用户去开。
+     */
+    fun canScheduleExactAlarms(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarms.canScheduleExactAlarms()
+
     private fun localOwner() = currentAccount()?.let(HomeworkCache::ownerKey)
 
     private val coordinator = ReminderCoordinator(
@@ -61,8 +66,11 @@ internal class ReminderRuntime private constructor(private val context: Applicat
         cachedHomework = { Prefs.get(context).homeworkCache() },
         debug = BuildConfig.DEBUG,
         clearLegacy = { clearLegacyAlarms(context, it) },
-        cancelWork = { work.cancelUniqueWork(it).await() },
-        cancelNotification = { notifications.cancel(identity(it, "alarm").toString(), 0) },
+        cancelScheduled = { slot ->
+            cancelAlarm(slot)
+            runCatching { work.cancelUniqueWork(slot.workName).await() }
+        },
+        cancelNotification = { notifications.cancel(reminderNotificationId(it), 0) },
         enqueue = ::schedule,
         notificationsAllowed = ::canPostNotifications,
         notify = ::postNotification,
@@ -100,7 +108,7 @@ internal class ReminderRuntime private constructor(private val context: Applicat
     }
 
     suspend fun debugTest(): Boolean = reminderOperation {
-        if (!BuildConfig.DEBUG || !canPostNotifications()) return@reminderOperation false
+        if (!canPostNotifications()) return@reminderOperation false
         var submitted = false
         coordinator.update { state ->
             if (!state.settings.enabled) state else {
@@ -150,17 +158,17 @@ internal class ReminderRuntime private constructor(private val context: Applicat
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setOnlyAlertOnce(true).setAutoCancel(true).setContentIntent(tap).build()
-        notifications.notify(identity(key, "alarm").toString(), 0, notification)
+        notifications.notify(reminderNotificationId(key), 0, notification)
         return true
     }
 
     private fun createChannels() {
         notifications.createNotificationChannels(listOf(
-            NotificationChannel(EARLY_CHANNEL, "12 小时提醒", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "12 小时及其他超过 1 小时的提前提醒"
+            NotificationChannel(EARLY_CHANNEL, "提前提醒", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "距截止还有 1 小时以上时发出的提醒，档位由你在应用里设置"
             },
-            NotificationChannel(URGENT_CHANNEL, "1 小时提醒", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "截止前 1 小时以内的提醒"
+            NotificationChannel(URGENT_CHANNEL, "临近提醒", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "距截止不到 1 小时时发出的提醒"
             },
         ))
     }
@@ -168,17 +176,42 @@ internal class ReminderRuntime private constructor(private val context: Applicat
     private fun identity(key: ReminderKey, kind: String) = Uri.Builder().scheme("homeworkreminder").authority(kind)
         .appendPath(key.jobId).appendPath(key.offsetMinutes.toString()).build()
 
-    private suspend fun schedule(slot: ReminderSlot) {
+    /**
+     * 每一档提醒排一条精确闹钟。
+     *
+     * 已经过了触发点但还没截止的档位（比如关机一整夜回来）不再补发：到点那一刻的意义已经没了，
+     * 补发只会和后面的档位一起响两条重叠的通知。
+     */
+    private fun schedule(slot: ReminderSlot) {
         val now = clock.nowMillis()
-        if (slot.deadline <= now) return
-        val delay = (slot.triggerAt - now).coerceAtLeast(0)
+        if (slot.deadline <= now || slot.triggerAt <= now) return
         createChannels()
-        val request = OneTimeWorkRequestBuilder<ReminderWorker>()
-            .setInitialDelay(delay, TimeUnit.MILLISECONDS)
-            .setInputData(workDataOf(EXTRA_REMINDER_JOB to slot.key.jobId, EXTRA_OFFSET to slot.key.offsetMinutes, EXTRA_DEADLINE to slot.deadline))
-            .addTag(REMINDER_WORK_TAG)
-            .build()
-        work.enqueueUniqueWork(slot.workName, ExistingWorkPolicy.KEEP, request).await()
+        val pending = alarmPendingIntent(slot)
+        if (canScheduleExactAlarms()) {
+            alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, slot.triggerAt, pending)
+        } else {
+            // 没有精确闹钟权限时降级：系统会自己挑个时间，可能晚几分钟（Doze 下更久）。
+            alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, slot.triggerAt, pending)
+        }
+    }
+
+    private fun cancelAlarm(slot: ReminderSlot) {
+        val pending = alarmPendingIntent(slot)
+        alarms.cancel(pending)
+        pending.cancel()
+    }
+
+    private fun alarmPendingIntent(slot: ReminderSlot): PendingIntent {
+        val intent = Intent(context, ReminderAlarmReceiver::class.java)
+            .setAction(ACTION_REMINDER_ALARM)
+            .setData(Uri.parse(alarmIdentity(slot)))
+            .putExtra(EXTRA_REMINDER_JOB, slot.key.jobId)
+            .putExtra(EXTRA_OFFSET, slot.key.offsetMinutes)
+            .putExtra(EXTRA_DEADLINE, slot.deadline)
+        return PendingIntent.getBroadcast(
+            context, 0, intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
     }
 
     companion object {

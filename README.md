@@ -92,7 +92,7 @@ tools/        开发期脚本（Node / PowerShell）
 
 ## 版本
 
-`0.1.22`（versionCode 23），minSdk 26 / targetSdk 35，Kotlin + Jetpack Compose。
+`0.1.23`（versionCode 24），minSdk 26 / targetSdk 35，Kotlin + Jetpack Compose。
 
 ## 免责
 

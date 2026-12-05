@@ -32,7 +32,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.example.homeworkreminder.BuildConfig
 import com.example.homeworkreminder.reminder.InAppReminderSettings
 import com.example.homeworkreminder.reminder.ReminderRuntime
 import com.example.homeworkreminder.reminder.ReminderState
@@ -67,7 +66,11 @@ internal fun ReminderControls(
     }
     val inApp: InAppReminderSettings? by inAppStates.collectAsState(initial = null)
     var allowed by remember { mutableStateOf(runtime.notificationsAllowed()) }
-    fun refreshPermissions() { allowed = runtime.notificationsAllowed() }
+    var exactAllowed by remember { mutableStateOf(runtime.canScheduleExactAlarms()) }
+    fun refreshPermissions() {
+        allowed = runtime.notificationsAllowed()
+        exactAllowed = runtime.canScheduleExactAlarms()
+    }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refreshPermissions() }
     val systemSettings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { refreshPermissions() }
     fun open(intent: Intent) {
@@ -128,6 +131,14 @@ internal fun ReminderControls(
                 }
             } },
             notificationsAllowed = allowed,
+            exactAlarmsAllowed = exactAllowed,
+            onExactAlarms = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    open(
+                        Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, packageUri),
+                    )
+                }
+            },
             onClose = { show = false },
             onEnable = { enabled ->
                 change {
@@ -145,7 +156,7 @@ internal fun ReminderControls(
                 open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
             },
             onBattery = { open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri)) },
-            onTest = if (BuildConfig.DEBUG) ({
+            onTest = ({
                 // 不要因为前置条件不满足就把按钮置灰又不解释：点下来先说清楚缺什么，需要权限就直接请求。
                 if (!allowed) {
                     status = "测试提醒需要通知权限，已在系统里弹出授权请求。"
@@ -165,7 +176,7 @@ internal fun ReminderControls(
                     }
                     refreshPermissions()
                 }
-            }) else null,
+            }),
             busy = busy,
             status = status ?: reconcileError,
         )

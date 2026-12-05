@@ -15,7 +15,7 @@ internal class ReminderCoordinator(
     private val cachedHomework: () -> HomeworkCache?,
     private val debug: Boolean,
     private val clearLegacy: (List<ReminderSlot>) -> Unit,
-    private val cancelWork: suspend (String) -> Unit,
+    private val cancelScheduled: suspend (ReminderSlot) -> Unit,
     private val cancelNotification: (ReminderKey) -> Unit,
     private val enqueue: suspend (ReminderSlot) -> Unit,
     private val notificationsAllowed: () -> Boolean,
@@ -71,7 +71,7 @@ internal class ReminderCoordinator(
         if (state.pendingCancellation.isEmpty()) return state
         for (slot in state.pendingCancellation) {
             // This worker has already rejected the request; let it finish without cancelling itself.
-            if (slot.workName != runningWork) cancelWork(slot.workName)
+            if (slot.workName != runningWork) cancelScheduled(slot)
             cancelNotification(slot.key)
         }
         // Keep an unacknowledged record for the running worker until another call can drain it.

@@ -32,7 +32,7 @@ class ReminderCoordinatorTest {
         cachedHomework = { cache },
         debug = true,
         clearLegacy = { error("Fixture does not contain legacy alarms") },
-        cancelWork = { name -> if (failCancel) throw IOException("cancel interrupted"); queued.remove(name) },
+        cancelScheduled = { slot -> if (failCancel) throw IOException("cancel interrupted"); queued.remove(slot.workName) },
         cancelNotification = {},
         enqueue = { slot -> if (failEnqueue) throw IOException("enqueue interrupted"); queued.putIfAbsent(slot.workName, slot) },
         notificationsAllowed = { notificationsAllowed },

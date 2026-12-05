@@ -43,12 +43,14 @@ internal fun ReminderSettingsDialog(
     onFollow: (Boolean) -> Unit,
     onSeparateOffset: (Int, Boolean) -> Unit,
     notificationsAllowed: Boolean,
+    exactAlarmsAllowed: Boolean,
     onClose: () -> Unit,
     onEnable: (Boolean) -> Unit,
     onAdd: (Int) -> Unit,
     onRemove: (Int) -> Unit,
     onNotifications: () -> Unit,
     onBattery: () -> Unit,
+    onExactAlarms: () -> Unit,
     onTest: (() -> Unit)?,
     busy: Boolean,
     status: String?,
@@ -68,10 +70,14 @@ internal fun ReminderSettingsDialog(
                     Text("通知栏提醒", modifier = Modifier.weight(1f))
                     Switch(checked = settings.enabled, enabled = !busy, onCheckedChange = onEnable)
                 }
-                Text("提醒以最后一次完整同步的作业为准。通知由系统后台调度，省电时可能延迟；关闭后取消待发提醒。", style = MaterialTheme.typography.bodySmall)
+                Text("提醒以最后一次完整同步的作业为准。每一档都由系统闹钟在到点那一刻提醒，不受“省电时延后执行”影响。", style = MaterialTheme.typography.bodySmall)
                 if (settings.enabled && !notificationsAllowed) {
                     Text("系统通知未开启，提醒不会显示。", color = MaterialTheme.colorScheme.error)
                     TextButton(onClick = onNotifications) { Text("打开系统通知设置") }
+                }
+                if (settings.enabled && !exactAlarmsAllowed) {
+                    Text("精确闹钟未允许，提醒可能晚几分钟到几十分钟。", color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = onExactAlarms) { Text("允许精确提醒") }
                 }
                 HorizontalDivider()
                 Text("通知栏提前档位", style = MaterialTheme.typography.titleSmall)
@@ -123,7 +129,7 @@ internal fun ReminderSettingsDialog(
                 HorizontalDivider()
                 TextButton(onClick = { help = !help }) { Text("后台提醒引导") }
                 if (help) {
-                    Text("若锁屏后收不到提醒，请在系统设置里把本 App 设为电池使用不受限制；如系统有自启动或休眠应用名单，也请允许自启动、移出休眠名单。", style = MaterialTheme.typography.bodySmall)
+                    Text("提醒靠手机自己的闹钟发出，不需要应用留在后台。如果锁屏后还是收不到，检查两项：一、应用信息里的「省电策略」设为无限制；二、小米/华为等系统里把本应用允许「自启动」、移出休眠应用名单。", style = MaterialTheme.typography.bodySmall)
                     TextButton(onClick = onBattery) { Text("打开应用系统设置") }
                 }
                 if (onTest != null) {
