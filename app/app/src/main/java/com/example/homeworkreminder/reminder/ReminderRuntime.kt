@@ -188,11 +188,15 @@ internal class ReminderRuntime private constructor(private val context: Applicat
         createChannels()
         val pending = alarmPendingIntent(slot)
         if (canScheduleExactAlarms()) {
-            alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, slot.triggerAt, pending)
-        } else {
-            // 没有精确闹钟权限时降级：系统会自己挑个时间，可能晚几分钟（Doze 下更久）。
-            alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, slot.triggerAt, pending)
+            try {
+                alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, slot.triggerAt, pending)
+                return
+            } catch (_: SecurityException) {
+                // 权限在运行中被收回（设置里关掉精确闹钟）：降级，不要让整次重排失败。
+            }
         }
+        // 没有精确闹钟权限时降级：系统会自己挑个时间，可能晚几分钟（Doze 下更久）。
+        alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, slot.triggerAt, pending)
     }
 
     private fun cancelAlarm(slot: ReminderSlot) {
