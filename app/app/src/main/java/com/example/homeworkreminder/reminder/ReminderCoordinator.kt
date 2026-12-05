@@ -13,7 +13,6 @@ internal class ReminderCoordinator(
     private val saveState: suspend (ReminderState) -> Unit,
     private val localOwner: () -> String?,
     private val cachedHomework: () -> HomeworkCache?,
-    private val debug: Boolean,
     private val clearLegacy: (List<ReminderSlot>) -> Unit,
     private val cancelScheduled: suspend (ReminderSlot) -> Unit,
     private val cancelNotification: (ReminderKey) -> Unit,
@@ -39,8 +38,8 @@ internal class ReminderCoordinator(
         entry.reminderId?.let { ReminderJob(it, entry.courseName, entry.title, entry.deadline) }
     }
 
-    private fun debugJobs(state: ReminderState): List<ReminderJob> =
-        if (debug && state.testDeadline > 0) listOf(ReminderJob(DEBUG_JOB_ID, "提醒测试", "测试作业（不是学习通数据）", state.testDeadline))
+    private fun testJobs(state: ReminderState): List<ReminderJob> =
+        if (state.testDeadline > 0) listOf(ReminderJob(DEBUG_JOB_ID, "提醒测试", "测试作业（不是学习通数据）", state.testDeadline))
         else emptyList()
 
     private suspend fun reconcile(previous: ReminderState, desired: ReminderState, runningWork: String? = null) = withContext(NonCancellable) {
@@ -53,7 +52,7 @@ internal class ReminderCoordinator(
         )
         val plans = listOf(
             planner.reconcile(next.settings, realJobs(cache), old.slots.filterNot { it.key.jobId == DEBUG_JOB_ID }, old.legacyAlarmsCleared),
-            planner.reconcile(next.settings.copy(offsets = DEBUG_OFFSETS), debugJobs(next), old.slots.filter { it.key.jobId == DEBUG_JOB_ID }, old.legacyAlarmsCleared),
+            planner.reconcile(next.settings.copy(offsets = DEBUG_OFFSETS), testJobs(next), old.slots.filter { it.key.jobId == DEBUG_JOB_ID }, old.legacyAlarmsCleared),
         )
         val updated = next.copy(
             slots = plans.flatMap { it.retained },
@@ -95,7 +94,7 @@ internal class ReminderCoordinator(
             reconcile(state, state.copy(accountMarker = null), slot.workName)
             return@withLock true
         }
-        val jobs = if (isDebug) debugJobs(state) else realJobs(cache)
+        val jobs = if (isDebug) testJobs(state) else realJobs(cache)
         val job = jobs.firstOrNull { it.id == key.jobId } ?: return@withLock true
         if (clock.nowMillis() < slot.triggerAt) return@withLock false
         val settings = if (isDebug) state.settings.copy(offsets = DEBUG_OFFSETS) else state.settings

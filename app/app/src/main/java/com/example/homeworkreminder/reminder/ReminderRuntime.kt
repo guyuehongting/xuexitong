@@ -16,7 +16,6 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.work.WorkManager
 import androidx.work.await
-import com.example.homeworkreminder.BuildConfig
 import com.example.homeworkreminder.MainActivity
 import com.example.homeworkreminder.data.HomeworkCache
 import com.example.homeworkreminder.data.Prefs
@@ -64,7 +63,6 @@ internal class ReminderRuntime private constructor(private val context: Applicat
         saveState = store::save,
         localOwner = ::localOwner,
         cachedHomework = { Prefs.get(context).homeworkCache() },
-        debug = BuildConfig.DEBUG,
         clearLegacy = { clearLegacyAlarms(context, it) },
         cancelScheduled = { slot ->
             cancelAlarm(slot)

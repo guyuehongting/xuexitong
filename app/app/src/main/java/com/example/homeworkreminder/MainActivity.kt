@@ -64,7 +64,7 @@ import com.example.homeworkreminder.net.HomeworkDetails
 import com.example.homeworkreminder.ui.HomeworkWebActivity
 import com.example.homeworkreminder.ui.NavDiag
 import com.example.homeworkreminder.net.currentAccount
-import com.example.homeworkreminder.reminder.DEBUG_JOB_ID
+import com.example.homeworkreminder.reminder.isReminderJobId
 import com.example.homeworkreminder.reminder.EXTRA_REMINDER_JOB
 import com.example.homeworkreminder.reminder.ReminderRuntime
 import com.example.homeworkreminder.ui.HomeworkScreen
@@ -407,7 +407,7 @@ class MainActivity : ComponentActivity() {
     private fun receiveReminder(intent: Intent) {
         val target = intent.getStringExtra(EXTRA_REMINDER_JOB) ?: return
         intent.removeExtra(EXTRA_REMINDER_JOB)
-        if ((BuildConfig.DEBUG && target == DEBUG_JOB_ID) || target.length == 64 && target.all { it in "0123456789abcdef" }) {
+        if (isReminderJobId(target)) {
             suppressInApp = true
             inAppBatch = emptyList()
             reminderTarget = target

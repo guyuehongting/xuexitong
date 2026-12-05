@@ -30,7 +30,6 @@ class ReminderCoordinatorTest {
         saveState = { saved = Json.encodeToString(ReminderState.serializer(), it) },
         localOwner = { localOwner },
         cachedHomework = { cache },
-        debug = true,
         clearLegacy = { error("Fixture does not contain legacy alarms") },
         cancelScheduled = { slot -> if (failCancel) throw IOException("cancel interrupted"); queued.remove(slot.workName) },
         cancelNotification = {},
