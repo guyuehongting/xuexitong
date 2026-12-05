@@ -1,5 +1,6 @@
 package com.example.homeworkreminder.ui
 
+import androidx.compose.runtime.saveable.SaverScope
 import com.example.homeworkreminder.schedule.ScheduleImport
 import com.example.homeworkreminder.schedule.ScheduleRecord
 import com.example.homeworkreminder.schedule.ScheduleReview
@@ -7,6 +8,7 @@ import com.example.homeworkreminder.schedule.WeeklyCellEdit
 import com.example.homeworkreminder.schedule.WeeklyEdits
 import com.example.homeworkreminder.schedule.withWeekEdits
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -98,5 +100,30 @@ class WeekEditDraftTest {
         assertEquals("自习", merged.single().name)
         assertEquals(6, merged.single().day)
         assertEquals(11, merged.single().to)
+    }
+
+    /** 草稿能过重建，基线也得能，否则回来后再也「放弃」不了。 */
+    @Test fun draftSaverRoundTripsBaselineAcrossRecreation() {
+        val scope = SaverScope { true }
+        val cells = listOf(
+            WeeklyCellEdit(1, 1, "自习", "图书馆", "", 10, null),
+            WeeklyCellEdit(5, 11, "答疑", "B202", "王老师", null, 9),
+        )
+        val saved = with(weekDraftSaver) { scope.save(cells) }
+        assertEquals(cells, weekDraftSaver.restore(saved!!))
+        val nullSaved = with(weekDraftSaver) { scope.save(null) }
+        assertEquals(null, weekDraftSaver.restore(nullSaved!!))
+        val emptySaved = with(weekDraftSaver) { scope.save(emptyList()) }
+        assertEquals(emptyList<WeeklyCellEdit>(), weekDraftSaver.restore(emptySaved!!))
+    }
+
+    @Test fun discardIsConfirmedOnlyWhenThisSessionChangedSomething() {
+        val before = listOf(WeeklyCellEdit(1, 1, "自习", "", ""))
+        val after = listOf(WeeklyCellEdit(1, 1, "自习", "图书馆", ""))
+        assertTrue(WeekEditDraft.needsDiscardConfirm(after, before))
+        // 没改、没进编辑、基线丢失（旧版本重建后）：都不该弹「放弃本周编辑？」
+        assertFalse(WeekEditDraft.needsDiscardConfirm(before, before))
+        assertFalse(WeekEditDraft.needsDiscardConfirm(null, before))
+        assertFalse(WeekEditDraft.needsDiscardConfirm(after, null))
     }
 }

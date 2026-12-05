@@ -109,7 +109,7 @@ private class OpenScheduleDocument : ActivityResultContracts.OpenDocument() {
         }
 }
 
-private val weekDraftSaver: Saver<List<WeeklyCellEdit>?, String> = Saver(
+internal val weekDraftSaver: Saver<List<WeeklyCellEdit>?, String> = Saver(
     save = { draft ->
         if (draft == null) "0" else "1" + draft.joinToString(CELL_SEPARATOR) { cell ->
             listOf(cell.day, cell.period, cell.name, cell.room, cell.teacher, cell.titleSizeSp ?: -1, cell.roomSizeSp ?: -1)
@@ -173,7 +173,11 @@ fun ScheduleScreen(
     val editSaving = editWrites > 0
     val editWriter = remember { EditWriteQueue() }
     /** 进入编辑前的已存内容：即时落盘后，「放弃修改」靠它写回去。 */
-    var editBaseline by remember { mutableStateOf<List<WeeklyCellEdit>?>(null) }
+    // 和草稿一起过重建：进程被系统回收后回来，草稿还在、基线没了，按返回就会跳过
+    // 「放弃本周编辑？」直接退出，改过的东西也留在课表里。
+    var editBaseline by rememberSaveable(selected?.id, selectedWeek, stateSaver = weekDraftSaver) {
+        mutableStateOf<List<WeeklyCellEdit>?>(null)
+    }
     var editNotice by rememberSaveable { mutableStateOf<String?>(null) }
     var discardAsk by remember { mutableStateOf(false) }
     var cellTarget by remember { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -289,7 +293,7 @@ fun ScheduleScreen(
     fun requestExitEdit() {
         if (editSaving) return
         val baseline = editBaseline
-        if (draft != null && baseline != null && draft != baseline) discardAsk = true else exitEdit()
+        if (WeekEditDraft.needsDiscardConfirm(draft, baseline)) discardAsk = true else exitEdit()
     }
 
     fun startEdit() {

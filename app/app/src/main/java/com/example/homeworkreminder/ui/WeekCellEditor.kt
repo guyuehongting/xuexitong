@@ -42,6 +42,14 @@ internal object WeekEditDraft {
     const val MAX_SIZE_SP = 16
     const val MID_SIZE_SP = 12
 
+    /**
+     * 退出编辑前要不要先问一句。
+     * [baseline] 是进入编辑时的已存内容：只有它存在且和草稿不同，才说明本次确实改过、放弃要写回。
+     * 基线丢了（旧版本重建后的情形）时草稿已逐格落盘，直接退出不会丢东西，也不再假装问一句。
+     */
+    fun needsDiscardConfirm(draft: List<WeeklyCellEdit>?, baseline: List<WeeklyCellEdit>?): Boolean =
+        draft != null && baseline != null && draft != baseline
+
     /** 这一格上原有的课程；多门表示冲突格。 */
     fun occupants(records: List<ScheduleRecord>, day: Int, period: Int): List<ScheduleRecord> =
         records.filter { it.day == day && period in it.from..it.to }.sortedWith(compareBy({ it.from }, { it.name }))
