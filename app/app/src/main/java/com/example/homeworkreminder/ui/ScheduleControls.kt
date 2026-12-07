@@ -96,7 +96,7 @@ internal fun ScheduleControls(
                 LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
                 HintRow(it)
             }
-            SettingsRow("选课表文件", summary = "从本机添加课表，可在「课表来源」切换",
+            SettingsRow("选课表文件", summary = "支持 .xls、.xlsx、.ics 和 .json，可在「课表来源」切换",
                 onClick = onImport.takeIf { !busy })
             HorizontalDivider()
             SettingsRow(if (review != null) "导出 Excel" else if (error == null) "读取课表" else "重试读取",
@@ -150,7 +150,7 @@ private fun ScheduleSources(sources: List<ScheduleSource>, selectedId: String, b
         groups.entries.forEachIndexed { index, (term, group) ->
             if (index > 0) HorizontalDivider()
             Text(
-                scheduleTermLabel(term),
+                scheduleTermLabel(term).ifBlank { "未填写学期" },
                 Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp),
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

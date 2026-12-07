@@ -2,13 +2,15 @@ package com.example.homeworkreminder.schedule
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
+import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.LocalTime
 import java.text.Normalizer
 
 internal val WEEKDAYS = listOf("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
 internal const val MAX_SCHEDULE_BYTES = 2 * 1024 * 1024
-private const val MAX_RECORDS = 2000
-private const val MAX_WEEK = 60
+internal const val MAX_RECORDS = 2000
+internal const val MAX_WEEK = 60
 private val periodIssue get() = "节次无效（仅支持 1–${SchoolPeriods.count} 节）"
 
 @Serializable
@@ -28,7 +30,11 @@ internal data class ScheduleReview(
     fun currentWeek(today: LocalDate = LocalDate.now()): Int = termStart?.let {
         WeekCalculator.weekOf(LocalDate.parse(it), today).coerceIn(1, totalWeeks)
     } ?: 1
-    fun exportName(week: Int) = "课表-${term.replace(Regex("[^0-9A-Za-z\\p{L}._-]"), "-").take(48)}-第${week}周.xlsx"
+    fun exportName(week: Int): String {
+        val label = term.replace(Regex("[^0-9A-Za-z\\p{L}._-]"), "-").take(48)
+        val suffix = if (label.isEmpty()) "" else "-$label"
+        return "课表$suffix-第${week}周.xlsx"
+    }
 }
 
 @Serializable
@@ -69,7 +75,7 @@ internal object ScheduleImport {
 
     fun decode(bytes: ByteArray, reference: ScheduleReview? = null): ScheduleReview {
         if (bytes.size > MAX_SCHEDULE_BYTES) throw ScheduleImportError("课表文件超过 2 MB。")
-        if (bytes.size >= 4 && bytes[0] == 80.toByte() && bytes[1] == 75.toByte()) return ScheduleWorkbook.read(bytes)
+        if (bytes.size >= 4 && bytes[0] == 80.toByte() && bytes[1] == 75.toByte()) return ScheduleWorkbook.read(bytes, reference)
         return if (SchoolXls.matches(bytes)) {
             val cells = try { SchoolXls.read(bytes) } catch (_: IllegalArgumentException) {
                 throw ScheduleImportError("无法读取该 XLS。请重新下载未加密的教务课表。")
@@ -79,14 +85,20 @@ internal object ScheduleImport {
             fromCells(cells, reference)
         } else {
             val text = bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF").trimStart()
-            if (!text.startsWith('{')) throw ScheduleImportError("仅支持教务课表 .xls、本应用导出的 .xlsx 或项目格式 .json。")
-            fromJson(text)
+            when {
+                text.startsWith('{') || text.startsWith('[') -> fromJson(text)
+                text.startsWith("BEGIN:VCALENDAR", ignoreCase = true) -> uncalibrated(ScheduleCalendar.read(text))
+                else -> throw ScheduleImportError("请选择课表文件（.xls、.xlsx、.ics 或 .json）。")
+            }
         }
     }
 
     fun fromJson(text: String): ScheduleReview {
-        val root = try { json.parseToJsonElement(text) as? JsonObject } catch (_: IllegalArgumentException) { null }
-            ?: throw ScheduleImportError("JSON 格式不正确。")
+        val parsed = try { json.parseToJsonElement(text) } catch (_: IllegalArgumentException) {
+            throw ScheduleImportError("JSON 格式不正确。")
+        }
+        if (parsed is JsonArray) return fromFlatJson(parsed)
+        val root = parsed as? JsonObject ?: throw ScheduleImportError("JSON 格式不正确。")
         val term = root["term"].text().clean()
         val start = root["termStart"].text()
         val date = if (start.isBlank()) null else runCatching { LocalDate.parse(start) }.getOrElse {
@@ -121,6 +133,70 @@ internal object ScheduleImport {
             }
         }
         return review(term, date?.toString(), total.coerceAtLeast(TERM_TOTAL_WEEKS), records, mergeSchoolSlots = false)
+    }
+
+    private fun fromFlatJson(rows: JsonArray): ScheduleReview {
+        if (rows.size > MAX_RECORDS) throw ScheduleImportError("课表记录超过 $MAX_RECORDS 条。")
+        val periods = SchoolPeriods.current()
+        val records = rows.mapIndexed { index, value ->
+            fun invalid(issue: String): Nothing = throw ScheduleImportError("JSON 第 ${index + 1} 条课程：$issue。")
+            val row = value as? JsonObject ?: invalid("应为课程对象")
+            fun field(vararg keys: String) = keys.firstNotNullOfOrNull { key -> row[key]?.takeUnless { it is JsonNull } }
+
+            val name = field("name", "course", "title").text().clean().ifBlank { invalid("缺少课程名") }
+            val day = flatWeekday(field("day", "weekday", "dayOfWeek").text())
+            if (day !in 1..7) invalid("星期无效")
+            val weekValue = field("weeks", "weekList")
+            val weeks = if (weekValue is JsonArray) {
+                buildSet {
+                    for (part in weekValue) {
+                        val parsed = if (part is JsonArray) parseRanges(JsonArray(listOf(part)), MAX_WEEK)
+                            else parseWeeks(part.text(), MAX_WEEK)
+                        addAll(parsed.ifEmpty { invalid("周次缺失或无效") })
+                    }
+                }.sorted()
+            } else parseWeeks(weekValue.text(), MAX_WEEK)
+            if (weeks.isEmpty()) invalid("周次缺失或无效")
+
+            val first = field("startSection", "from")
+            val last = field("endSection", "to")
+            val sections = if (first != null || last != null) {
+                val from = first.number()
+                val to = last?.number() ?: from
+                if (!isSchoolPeriodRange(from, to)) invalid(periodIssue)
+                from..to
+            } else {
+                val start = flatTime(field("startTime").text()) ?: invalid("上课时间缺失或无效")
+                val end = flatTime(field("endTime").text()) ?: invalid("下课时间缺失或无效")
+                if (start >= end) invalid("下课时间应晚于上课时间")
+                matchingSections(start, end, periods) ?: invalid("课程时间与作息节次不重叠")
+            }
+            ScheduleRecord(name, field("code").text().clean(), field("teacher").text().clean(),
+                field("room", "location").text().clean(), day, sections.first, sections.last, weeks, value.toString())
+        }
+        return uncalibrated(records)
+    }
+
+    private fun flatWeekday(value: String): Int {
+        val text = value.clean().lowercase(java.util.Locale.ROOT)
+        text.toIntOrNull()?.let { return it }
+        val cn = text.removePrefix("星期").removePrefix("礼拜").removePrefix("周")
+        if (cn == "天") return 7
+        val chinese = WEEKDAYS.indexOf("星期$cn")
+        if (chinese >= 0) return chinese + 1
+        return DayOfWeek.values().firstOrNull { day -> text.equals(day.name, true) ||
+            text.equals(day.name.take(3), true) }?.value ?: 0
+    }
+
+    private fun flatTime(value: String): LocalTime? {
+        val time = value.clean()
+        if (':' !in time) return null
+        return runCatching { LocalTime.parse(time.substringBefore(':').padStart(2, '0') + ":" + time.substringAfter(':')) }.getOrNull()
+    }
+
+    private fun uncalibrated(records: List<ScheduleRecord>): ScheduleReview {
+        val inferred = records.maxOfOrNull { it.weeks.last() } ?: 1
+        return review("", null, inferred.coerceAtLeast(TERM_TOTAL_WEEKS), records, mergeSchoolSlots = false)
     }
 
     fun fromCells(cells: List<SchoolXls.Cell>, reference: ScheduleReview? = null): ScheduleReview {
@@ -276,4 +352,10 @@ internal object ScheduleImport {
     private fun String.clean() = Normalizer.normalize(trim(), Normalizer.Form.NFKC).replace(Regex("\\s+"), " ")
     private fun JsonElement?.text() = (this as? JsonPrimitive)?.contentOrNull.orEmpty()
     private fun JsonElement?.number() = text().toIntOrNull() ?: 0
+}
+
+/** Match all school periods that overlap the half-open interval [start, end). */
+internal fun matchingSections(start: LocalTime, end: LocalTime, periods: List<Pair<LocalTime, LocalTime>>): IntRange? {
+    val matches = periods.indices.filter { i -> start < periods[i].second && end > periods[i].first }
+    return if (matches.isEmpty()) null else matches.first() + 1..matches.last() + 1
 }

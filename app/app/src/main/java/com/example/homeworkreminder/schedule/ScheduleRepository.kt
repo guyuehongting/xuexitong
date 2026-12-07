@@ -92,10 +92,10 @@ class ScheduleRepository(private val context: Context) {
         imported.copy(review = ScheduleImport.normalizeStored(imported.review))
     }
 
-    /** 保存开学日期（第 1 周周一）。内置课表已带日期，不在这里改。 */
-    internal suspend fun calibrate(source: ScheduleSource, termStart: LocalDate): ScheduleSource = withContext(Dispatchers.IO) {
+    /** 保存开学日期（第 1 周周一）和补填的学期名称。 */
+    internal suspend fun calibrate(source: ScheduleSource, termStart: LocalDate, term: String): ScheduleSource = withContext(Dispatchers.IO) {
         require(source.imported && source.id != "built-in")
-        val updated = source.copy(review = source.review.copy(termStart = termStart.toString()))
+        val updated = source.copy(review = source.review.copy(term = term, termStart = termStart.toString()))
         synchronized(catalogLock) { writeCatalog(readCatalog().saveAndSelect(updated)) }
         updated
     }

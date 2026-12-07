@@ -18,26 +18,35 @@ internal object ScheduleWorkbook {
 
     private const val REVIEW_PART = "schedule/review.json"
 
-    fun read(bytes: ByteArray): ScheduleReview {
+    fun read(bytes: ByteArray, reference: ScheduleReview? = null): ScheduleReview {
+        var sheet: ByteArray? = null
+        var strings: ByteArray? = null
         try {
             ZipInputStream(bytes.inputStream()).use { zip ->
                 val buffer = ByteArray(8192)
                 var remaining = 16 * MAX_SCHEDULE_BYTES
                 while (true) {
                     val entry = zip.nextEntry ?: break
-                    val snapshot = if (entry.name == REVIEW_PART) ByteArrayOutputStream() else null
+                    val content = when (entry.name) {
+                        REVIEW_PART, SchoolXlsx.SHEET_PART, SchoolXlsx.STRINGS_PART -> ByteArrayOutputStream()
+                        else -> null
+                    }
                     while (true) {
                         val count = zip.read(buffer)
                         if (count < 0) break
                         remaining -= count
                         if (remaining < 0) throw ScheduleImportError("Excel 展开后过大。")
-                        snapshot?.write(buffer, 0, count)
+                        content?.write(buffer, 0, count)
                     }
-                    if (snapshot != null) {
-                        val review = Json.decodeFromString<ScheduleReview>(snapshot.toString("UTF-8"))
-                        require(review.totalWeeks in 1..60 && review.records.size <= 2000)
-                        require(review.termStart == null || runCatching { java.time.LocalDate.parse(review.termStart) }.isSuccess)
-                        return ScheduleImport.normalizeStored(review)
+                    when (entry.name) {
+                        REVIEW_PART -> {
+                            val review = Json.decodeFromString<ScheduleReview>(checkNotNull(content).toString("UTF-8"))
+                            require(review.totalWeeks in 1..MAX_WEEK && review.records.size <= MAX_RECORDS)
+                            require(review.termStart == null || runCatching { java.time.LocalDate.parse(review.termStart) }.isSuccess)
+                            return ScheduleImport.normalizeStored(review)
+                        }
+                        SchoolXlsx.SHEET_PART -> sheet = content?.toByteArray()
+                        SchoolXlsx.STRINGS_PART -> strings = content?.toByteArray()
                     }
                 }
             }
@@ -48,7 +57,8 @@ internal object ScheduleWorkbook {
         } catch (_: IllegalArgumentException) {
             throw ScheduleImportError("Excel 内的课表数据无效。")
         }
-        throw ScheduleImportError("请选择本应用导出的 Excel，或教务系统导出的 XLS。")
+        val worksheet = sheet ?: throw ScheduleImportError("XLSX 缺少第一张工作表（sheet1.xml）。")
+        return ScheduleImport.fromCells(SchoolXlsx.read(worksheet, strings), reference)
     }
 
     /** [weekRecords] 是第 [week] 周的展示内容（可带逐格编辑）；留空则直接用原课表。 */
@@ -88,7 +98,8 @@ internal object ScheduleWorkbook {
 
     private fun weeklySheet(review: ScheduleReview, week: Int, records: List<ScheduleRecord>): String {
         val active = records.groupBy { it.day }
-        val title = "${review.term} · 第 $week 周" + (review.weekStart(week)?.let { "（$it 至 ${it.plusDays(6)}）" } ?: "")
+        val term = if (review.term.isBlank()) "" else "${review.term} · "
+        val title = "${term}第 $week 周" + (review.weekStart(week)?.let { "（$it 至 ${it.plusDays(6)}）" } ?: "")
         return sheet(listOf(9, 17) + List(7) { 22 }, top = 2, tail = "<mergeCells count=\"1\"><mergeCell ref=\"A1:I1\"/></mergeCells>") {
             row(1, listOf(title), 1, 27)
             row(2, listOf("节次", "时间") + WEEKDAYS, 1, 23)

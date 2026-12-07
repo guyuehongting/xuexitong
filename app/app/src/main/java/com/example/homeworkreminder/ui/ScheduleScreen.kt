@@ -102,7 +102,10 @@ private fun downloadFolderUri(): Uri? = runCatching {
     DocumentsContract.buildDocumentUri(EXTERNAL_STORAGE_PROVIDER, id)
 }.getOrNull()
 
-/** 「选课表文件」选择器：仍只收任意类型（MIME 通配），额外把下载目录作为初始位置建议。 */
+// 各 ROM 对 .xlsx、.ics 等的 MIME 标记不同，文件内容由导入器识别。
+private val scheduleImportMimeTypes = arrayOf("*/*")
+
+/** 「选课表文件」选择器优先打开下载目录。 */
 private class OpenScheduleDocument : ActivityResultContracts.OpenDocument() {
     override fun createIntent(context: Context, input: Array<String>): Intent =
         super.createIntent(context, input).apply {
@@ -228,14 +231,14 @@ fun ScheduleScreen(
     }
 
     /** 用本地今天 + 用户确认的周次/星期回推第 1 周周一，并随课表保存。 */
-    fun applyCalibration(source: ScheduleSource, today: LocalDate, weekNumber: Int, dayOfWeek: Int) {
+    fun applyCalibration(source: ScheduleSource, today: LocalDate, weekNumber: Int, dayOfWeek: Int, term: String) {
         if (calibrating) return
         calibrationError = null
         val start = WeekCalibration.termStart(today, weekNumber, dayOfWeek)
         calibrating = true
         scope.launch {
             try {
-                val updated = repo.calibrate(source, start)
+                val updated = repo.calibrate(source, start, term)
                 sources = sources.filterNot { it.id == updated.id } + updated
                 selectedId = updated.id
                 week = weekNumber
@@ -450,7 +453,7 @@ fun ScheduleScreen(
                     CircularProgressIndicator()
                 }
                 review == null -> ScheduleEmpty(Modifier.weight(1f).fillMaxWidth(), canImport = !busy, error = error) {
-                    open.launch(arrayOf("*/*"))
+                    open.launch(scheduleImportMimeTypes)
                 }
                 else -> key(selected.id) {
                     WeekNavigation(review, selectedWeek, today, busy) {
@@ -500,7 +503,7 @@ fun ScheduleScreen(
                                 }
                             }
                         },
-                        onImport = { open.launch(arrayOf("*/*")) },
+                        onImport = { open.launch(scheduleImportMimeTypes) },
                         onExportOrReload = {
                             if (selected == null) {
                                 error = null
@@ -582,6 +585,7 @@ fun ScheduleScreen(
     calibration?.let { source ->
         WeekCalibrationDialog(
             totalWeeks = source.review.totalWeeks,
+            initialTerm = source.review.term,
             initialWeek = WeekCalibration.defaultWeek(
                 (sources.firstOrNull { it.id == source.id }?.review?.termStart ?: source.review.termStart)
                     ?.let { runCatching { LocalDate.parse(it) }.getOrNull() },
@@ -592,7 +596,7 @@ fun ScheduleScreen(
             today = today,
             onDismiss = { if (!calibrating) calibration = null },
             error = calibrationError,
-            onConfirm = { weekNumber, dayOfWeek -> applyCalibration(source, today, weekNumber, dayOfWeek) },
+            onConfirm = { weekNumber, dayOfWeek, term -> applyCalibration(source, today, weekNumber, dayOfWeek, term) },
         )
     }
 

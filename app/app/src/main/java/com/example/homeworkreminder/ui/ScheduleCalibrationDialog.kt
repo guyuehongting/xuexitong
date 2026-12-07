@@ -16,11 +16,13 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,7 +43,7 @@ private val calibrationDate = DateTimeFormatter.ofPattern("yyyy 年 M 月 d 日"
 private val weekdayLabels = listOf("一", "二", "三", "四", "五", "六", "日")
 
 /**
- * 教务 XLS 只有周次、没有开学日期。用设备本地今天 + 用户确认的周次/星期，
+ * 用设备本地今天 + 用户确认的周次/星期，
  * 倒推第 1 周周一，整学期日期才能显示准确，并随课表一起保存。
  *
  * 说明文字不写具体学年：同一份对话逻辑对所有学期都成立，写死年份会误导换成别的学期的人。
@@ -49,26 +51,38 @@ private val weekdayLabels = listOf("一", "二", "三", "四", "五", "六", "�
 @Composable
 internal fun WeekCalibrationDialog(
     totalWeeks: Int,
+    initialTerm: String,
     initialWeek: Int,
     initialDayOfWeek: Int,
     saving: Boolean,
     today: LocalDate,
     error: String?,
     onDismiss: () -> Unit,
-    onConfirm: (week: Int, dayOfWeek: Int) -> Unit,
+    onConfirm: (week: Int, dayOfWeek: Int, term: String) -> Unit,
 ) {
     val span = totalWeeks.coerceAtLeast(1)
     var week by rememberSaveable { mutableIntStateOf(initialWeek.coerceIn(1, span)) }
     var day by rememberSaveable { mutableIntStateOf(initialDayOfWeek.coerceIn(1, 7)) }
+    var term by rememberSaveable(initialTerm) { mutableStateOf(initialTerm) }
     val start = WeekCalibration.termStart(today, week, day)
     AnimatedDialog(onDismiss = { if (!saving) onDismiss() }) {
             Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())
                 .padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text("校准本学期日期", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("教务课表只写了第几周和周几，没有具体日期。选好今天在第几周、星期几，就能倒推出整学期的日期。",
+                Text("选择今天所在的教学周和星期，用于推算每周的起止日期。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (initialTerm.isBlank()) {
+                    OutlinedTextField(
+                        value = term,
+                        onValueChange = { term = it.take(80) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("学期名称（选填）") },
+                        enabled = !saving,
+                        singleLine = true,
+                    )
+                }
 
                 Text("今天所在的教学周", style = MaterialTheme.typography.labelLarge)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -107,10 +121,10 @@ internal fun WeekCalibrationDialog(
                         Text("取消")
                     }
                     TextButton(
-                        onClick = { onConfirm(week, day) },
+                        onClick = { onConfirm(week, day, initialTerm.ifBlank { term.trim() }) },
                         enabled = !saving,
                         modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text(if (saving) "正在保存…" else "保存日期") }
+                    ) { Text(if (saving) "正在保存…" else "保存校准") }
                 }
             }
     }
