@@ -30,6 +30,9 @@ internal data class HomeworkCache(
         val remainingMillis: Long = 0,
     )
 
+    /** 不透明所有者标记；演示模式下用作无账号时的本地缓存键。 */
+    internal val ownerMarker: String get() = owner
+
     fun matches(account: String): Boolean = matchesOwner(ownerKey(account))
 
     fun matchesOwner(marker: String): Boolean = owner == marker

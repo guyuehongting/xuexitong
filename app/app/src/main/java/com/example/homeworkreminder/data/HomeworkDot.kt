@@ -56,7 +56,7 @@ internal object HomeworkDot {
         clicked: Set<String>,
         windowMs: Long = defaultWindowMs,
     ): Batch {
-        if (!cache.matches(account)) return Batch(emptyList())
+        if (!cache.matches(account) && !(TestMode.demoMode && cache.matchesOwner(account))) return Batch(emptyList())
         return Batch(cache.tasks.mapNotNull { task ->
             val id = task.reminderId ?: return@mapNotNull null
             // 只提醒未交的作业；老缓存或无状态条目一律不弹。

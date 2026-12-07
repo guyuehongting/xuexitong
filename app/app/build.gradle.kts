@@ -11,13 +11,22 @@ android {
 
     defaultConfig {
         applicationId = "com.example.homeworkreminder"
+        manifestPlaceholders["appLabel"] = "cy学习通"
         minSdk = 26
         targetSdk = 35
         versionCode = 24
         versionName = "0.1.23"
+        buildConfigField("boolean", "DEMO_MODE", "false")
     }
 
     buildTypes {
+        // 演示构建：独立包名 + 独立（debug）签名，可与正式版同时安装在手机上，互不覆盖。
+        debug {
+            applicationIdSuffix = ".demo"
+            versionNameSuffix = "-demo"
+            manifestPlaceholders["appLabel"] = "cy学习通 演示"
+            buildConfigField("boolean", "DEMO_MODE", "true")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
