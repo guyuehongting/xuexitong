@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>星空皮肤 · 本周课表</title>
+<link rel="stylesheet" href="starry.css">
+</head>
+<body>
+<div class="phone">
+  <div class="sky">
+    <div class="sky-base"></div>
+    <div class="nebula n1"></div>
+    <div class="nebula n2"></div>
+    <div class="nebula n3"></div>
+    <div class="milky"></div>
+    <div class="milky-core"></div>
+    <div class="stars"></div>
+    <div class="meteor mh" style="top:3%;left:56%"></div>
+    <div class="meteor m2" style="top:44%;left:30%"></div>
+    <div class="sky-scrim"></div>
+  </div>
+
+  <div class="statusbar">
+    <span>09:06</span>
+    <span class="sb-icons">
+      <svg width="16" height="12" viewBox="0 0 16 12" fill="currentColor"><rect x="0" y="8" width="3" height="4" rx="1"/><rect x="4.5" y="5.5" width="3" height="6.5" rx="1"/><rect x="9" y="3" width="3" height="9" rx="1"/><rect x="13.5" y="0" width="2.5" height="12" rx="1" opacity=".45"/></svg>
+      <svg width="15" height="12" viewBox="0 0 15 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M1.5 4.2a8.5 8.5 0 0 1 12 0"/><path d="M4 6.9a5 5 0 0 1 7 0"/><circle cx="7.5" cy="9.8" r="1" fill="currentColor" stroke="none"/></svg>
+      <svg width="22" height="12" viewBox="0 0 22 12" fill="none"><rect x=".7" y=".7" width="18" height="10.6" rx="3" stroke="currentColor" stroke-opacity=".5" stroke-width="1.2"/><rect x="2.4" y="2.4" width="12" height="7.2" rx="1.6" fill="currentColor"/><rect x="20" y="4" width="1.6" height="4" rx=".8" fill="currentColor" fill-opacity=".5"/></svg>
+    </span>
+  </div>
+
+  <div class="screen">
+    <div class="sc-head">
+      <div class="sc-title">
+        <div class="h1">本周课表</div>
+        <div class="sc-actions"><span>编辑</span><span>更多</span></div>
+      </div>
+      <div class="weeknav">
+        <svg class="icon-20 nav-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>
+        <div class="wk">
+          <div class="n">第 13 周 ▾</div>
+          <div class="d">11/30–12/6</div>
+        </div>
+        <svg class="icon-20 nav-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="grid-head" id="head"></div>
+      <div class="grid-body" id="body"></div>
+    </div>
+
+    <div class="tabbar">
+      <div class="tab">
+        <svg class="icon-24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6.5h2M9.5 6.5H20M4 12h2M9.5 12H20M4 17.5h2M9.5 17.5H20"/></svg>
+        <span>作业</span>
+      </div>
+      <div class="tab on">
+        <svg class="icon-24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.8" y="5.2" width="16.4" height="15" rx="3"/><path d="M3.8 10h16.4M8.4 3.2v4M15.6 3.2v4"/></svg>
+        <span>课表</span>
+      </div>
+      <div class="tab">
+        <svg class="icon-24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="8.4" r="3.7"/><path d="M4.6 20.2c1.3-3.7 4-5.4 7.4-5.4s6.1 1.7 7.4 5.4"/></svg>
+        <span>我的</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="starry.js"></script>
+<script>
+(function () {
+  var days = [['周一','11/30'],['周二','12/1'],['周三','12/2'],['周四','12/3'],['周五','12/4'],['周六','12/5'],['周日','12/6']];
+  var todayCol = 4; // 周五
+  var periods = [
+    ['08:30','09:15',false],['09:20','10:05',false],
+    ['10:35','11:20',true],['11:25','12:10',false],
+    ['14:00','14:45',true],['14:50','15:35',false],
+    ['16:05','16:50',true],['16:55','17:40',false],
+    ['18:40','19:25',true],['19:30','20:15',false],
+    ['20:20','21:05',false]
+  ];
+  // [行(1起), 跨度, 列(1=周一), 名称, 地点, 色]
+  var courses = [
+    [1,1,2,'理论力学','12134','gold'],
+    [1,1,3,'大学外语A(3)','在线教学03','teal'],
+    [1,1,4,'大学物理A(2)','7202','violet'],
+    [1,1,5,'大学物理A(2)','4314','violet'],
+    [3,2,2,'工程材料','2115','blue'],
+    [3,2,4,'工程材料','2415','blue'],
+    [3,2,5,'马克思主义基本原理','4314','teal'],
+    [5,2,2,'大学外语A(3)','在线教学02','teal'],
+    [5,2,4,'电工学','3310','violet'],
+    [5,2,5,'理论力学','3311','gold'],
+    [7,2,2,'计算机工程应用基础','12238','blue'],
+    [7,2,4,'体育(3)','乒乓球场','gold'],
+    [7,2,5,'计算机工程应用基础','12238','blue'],
+    [9,1,4,'钢琴演奏基础','东盟C-2026','blue']
+  ];
+
+  var head = document.getElementById('head');
+  head.innerHTML = '<div class="t">时间</div>' + days.map(function (d, i) {
+    return '<div class="d' + (i === todayCol ? ' today' : '') + '"><div class="w">' + d[0] + '</div><div class="n">' + d[1] + '</div></div>';
+  }).join('');
+
+  var body = document.getElementById('body');
+  var html = '';
+  periods.forEach(function (p, r) {
+    var strong = p[2] ? ' strong' : '';
+    html += '<div class="time' + strong + '" style="grid-row:' + (r + 1) + ';grid-column:1"><div>' + p[0] + '</div><div class="e">' + p[1] + '</div></div>';
+    for (var c = 0; c < 7; c++) {
+      html += '<div class="cell' + (c === todayCol ? ' today' : '') + strong + '" style="grid-row:' + (r + 1) + ';grid-column:' + (c + 2) + '"></div>';
+    }
+  });
+  courses.forEach(function (k) {
+    html += '<div class="tile ' + k[5] + (k[1] > 1 ? ' tall' : '') + '" style="grid-row:' + k[0] + ' / span ' + k[1] + ';grid-column:' + (k[2] + 1) + '">' +
+      '<div class="nm">' + k[3] + '</div><div class="rm">' + k[4] + '</div></div>';
+  });
+  body.innerHTML = html;
+})();
+</script>
+</body>
+</html>

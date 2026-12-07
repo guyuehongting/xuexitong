@@ -1,0 +1,346 @@
+/* 星空皮肤 · 设计稿样式（仅预览用，不是 App 代码） */
+:root{
+  /* 夜空三层 */
+  --night-top:#040716;
+  --night-mid:#0A1030;
+  --night-bot:#170F3E;
+  /* 星云 */
+  --nebula-blue:rgba(60,96,255,.22);
+  --nebula-violet:rgba(150,92,255,.24);
+  --nebula-teal:rgba(45,212,191,.10);
+  /* 面 */
+  --surface:rgba(19,25,58,.74);
+  --surface-2:rgba(31,39,86,.80);
+  --surface-3:rgba(42,52,108,.86);
+  --line:rgba(150,170,255,.16);
+  --line-strong:rgba(150,170,255,.30);
+  --divider:rgba(150,170,255,.13);
+  /* 字 */
+  --text:#EEF1FF;
+  --text-2:#A6B1DE;
+  --text-3:#7C88B8;
+  /* 语义 */
+  --primary:#8FB8FF;
+  --primary-soft:rgba(143,184,255,.16);
+  --on-primary:#071230;
+  --select:#FF7A72;
+  --warn:#FBBF24;
+  --error:#FF8A7A;
+  --error-soft:rgba(255,138,122,.14);
+  --ok:#5EEAD4;
+  /* 课表四色 */
+  --c-blue:#8FB8FF;
+  --c-violet:#C3A6FF;
+  --c-teal:#6EE7D8;
+  --c-gold:#F6C776;
+  /* 发光 */
+  --glow-card:0 12px 32px -14px rgba(70,96,255,.55);
+  --glow-line:0 0 0 .5px rgba(143,184,255,.10);
+}
+
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:#03040c}
+body{
+  font-family:"PingFang SC","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
+  color:var(--text);-webkit-font-smoothing:antialiased;
+  font-feature-settings:"tnum" 1;
+}
+svg{display:block}
+
+/* ---------- 手机外框 ---------- */
+.phone{
+  position:relative;width:390px;height:844px;border-radius:40px;overflow:hidden;
+  background:var(--night-top);display:flex;flex-direction:column;
+  box-shadow:0 0 0 1px rgba(150,170,255,.18),0 30px 80px -30px rgba(0,0,0,.9);
+}
+.screen{position:relative;z-index:2;flex:1;display:flex;flex-direction:column;min-height:0}
+
+/* ---------- 夜空 ---------- */
+.sky{position:absolute;inset:0;z-index:0;overflow:hidden}
+.sky-base{
+  position:absolute;inset:0;
+  background:
+    radial-gradient(120% 55% at 12% -4%, var(--nebula-blue), transparent 62%),
+    radial-gradient(95% 50% at 104% 16%, var(--nebula-violet), transparent 66%),
+    radial-gradient(85% 42% at 4% 102%, var(--nebula-teal), transparent 62%),
+    linear-gradient(180deg, var(--night-top) 0%, var(--night-mid) 50%, var(--night-bot) 100%);
+}
+/* 银河：一条斜向的亮带 */
+.milky{
+  position:absolute;left:-40%;top:10%;width:180%;height:280px;
+  transform:rotate(-20deg);
+  background:
+    radial-gradient(closest-side, rgba(206,214,255,.34), rgba(150,160,255,.14) 55%, transparent 100%);
+  filter:blur(22px);
+}
+.milky-core{
+  position:absolute;left:14%;top:30%;width:72%;height:110px;
+  background:
+    radial-gradient(closest-side, rgba(255,196,226,.26), transparent 100%),
+    radial-gradient(closest-side at 60% 50%, rgba(120,220,255,.20), transparent 100%);
+  filter:blur(16px);
+}
+/* 两团星云，给夜空一点颜色差 */
+.nebula{
+  position:absolute;border-radius:50%;filter:blur(30px);
+}
+.nebula.n1{right:-70px;top:60px;width:220px;height:180px;background:rgba(142,84,255,.34)}
+.nebula.n2{left:-90px;top:300px;width:210px;height:190px;background:rgba(56,120,255,.26)}
+.nebula.n3{right:-40px;top:520px;width:190px;height:170px;background:rgba(45,212,191,.14)}
+.stars{position:absolute;inset:0}
+.star{position:absolute;border-radius:50%;background:#fff}
+.star.s1{width:1px;height:1px;opacity:.55}
+.star.s2{width:1.5px;height:1.5px;opacity:.75}
+.star.s3{width:2px;height:2px;opacity:.9;box-shadow:0 0 6px 1px rgba(190,210,255,.55)}
+.star.s4{width:2.5px;height:2.5px;opacity:1;box-shadow:0 0 10px 2px rgba(170,200,255,.7)}
+.star.warm{background:#FFE7C2;box-shadow:0 0 8px 1px rgba(255,214,150,.6)}
+.star.cool{background:#CFE2FF}
+/* 十字星芒：只给最亮的几颗 */
+.star.s4::before,.star.s4::after{
+  content:"";position:absolute;left:50%;top:50%;background:rgba(210,225,255,.55);
+}
+.star.s4::before{width:11px;height:1px;transform:translate(-50%,-50%)}
+.star.s4::after{width:1px;height:11px;transform:translate(-50%,-50%)}
+/* 流星：进入页面播一次，不循环 */
+.meteor{
+  position:absolute;top:9%;left:58%;width:150px;height:1.5px;border-radius:2px;
+  background:linear-gradient(90deg,rgba(255,255,255,0),rgba(255,255,255,.95));
+  transform:rotate(24deg);transform-origin:left center;opacity:0;
+  filter:drop-shadow(0 0 5px rgba(180,205,255,.9));
+  animation:meteor 2.6s cubic-bezier(.2,.7,.3,1) .5s 1 both;
+}
+.meteor.m2{top:31%;left:18%;width:110px;animation-delay:1.5s}
+.meteor.mh{width:120px}
+@keyframes meteor{
+  0%{opacity:0;transform:translate(0,0) rotate(24deg) scaleX(.4)}
+  12%{opacity:1}
+  100%{opacity:0;transform:translate(-190px,84px) rotate(24deg) scaleX(1)}
+}
+/* 静帧（截图用）：流星停在飞行中段 */
+.still .meteor{animation:none;opacity:.95;transform:translate(-78px,35px) rotate(24deg)}
+.still .meteor.m2{transform:translate(-52px,23px) rotate(24deg)}
+.still .meteor.mh{transform:translate(-46px,20px) rotate(24deg)}
+/* 页面底部压暗，保证导航栏上方的字 */
+.sky-scrim{
+  position:absolute;left:0;right:0;bottom:0;height:170px;
+  background:linear-gradient(180deg,transparent,rgba(4,7,22,.72));
+}
+
+/* ---------- 状态栏 ---------- */
+.statusbar{
+  position:relative;z-index:3;height:38px;flex:none;display:flex;align-items:center;
+  justify-content:space-between;padding:6px 26px 0;font-size:13px;font-weight:600;letter-spacing:.2px;
+}
+.statusbar .sb-icons{display:flex;gap:6px;align-items:center;opacity:.92}
+
+/* ---------- 通用 ---------- */
+.h1{font-size:20px;font-weight:700;letter-spacing:.3px}
+.row{display:flex;align-items:center}
+.grow{flex:1}
+.card{
+  background:var(--surface);border:1px solid var(--line);border-radius:16px;
+  box-shadow:var(--glow-line),var(--glow-card);
+  backdrop-filter:blur(6px);
+}
+.chev{color:var(--text-3)}
+.icon-20{width:20px;height:20px}
+.icon-24{width:24px;height:24px}
+
+/* ---------- 底部导航 ---------- */
+.tabbar{
+  position:relative;z-index:3;flex:none;height:64px;display:flex;align-items:center;
+  justify-content:space-around;padding:0 18px 6px;
+  background:linear-gradient(180deg,rgba(14,19,48,.72),rgba(10,14,38,.92));
+  border-top:1px solid var(--line);
+  backdrop-filter:blur(10px);
+}
+.tab{display:flex;flex-direction:column;align-items:center;gap:3px;color:var(--text-2);font-size:11px}
+.tab.on{color:var(--select)}
+.tab.on svg{filter:drop-shadow(0 0 6px rgba(255,122,114,.55))}
+
+/* ---------- 作业页 ---------- */
+.hw-head{padding:10px 20px 0}
+.hw-title{display:flex;align-items:center;justify-content:space-between}
+.hw-title .refresh{color:var(--text);opacity:.9}
+.hw-sub{margin-top:6px;font-size:12px;color:var(--text-2)}
+.tabs{position:relative;display:grid;grid-template-columns:repeat(3,1fr);padding:16px 22px 0}
+.tab-item{display:flex;align-items:baseline;justify-content:center;gap:5px;font-size:15px;font-weight:500;color:var(--text-2)}
+.tab-item.on{font-size:17px;font-weight:700;color:var(--text)}
+.tab-item .num{font-size:13px;font-weight:600;color:var(--text-3)}
+.tab-item.on .num{color:var(--select)}
+.tab-underline{display:block;width:390px;height:16px;margin-top:-2px}
+.hw-list{flex:1;min-height:0;overflow:hidden;padding:6px 16px 0}
+.group{display:flex;align-items:center;gap:8px;padding:10px 4px 8px;font-size:12px;color:var(--text-2)}
+.group .bar{width:3px;height:11px;border-radius:2px;background:var(--primary)}
+.group .count{
+  font-size:11px;color:var(--text-2);background:var(--primary-soft);
+  border:1px solid rgba(143,184,255,.20);border-radius:6px;padding:1px 6px;
+}
+.hw-card{position:relative;padding:14px 16px 13px;margin-bottom:10px;overflow:hidden}
+.hw-card .top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.hw-card .name{font-size:16px;font-weight:600;line-height:1.35}
+.hw-card .course{margin-top:3px;font-size:12px;color:var(--text-2)}
+.hw-card .meta{margin-top:12px;display:flex;align-items:center;justify-content:space-between}
+.hw-card .due{font-size:12px;color:var(--text-2)}
+.chip{
+  font-size:12px;color:#C9D8FF;background:var(--primary-soft);
+  border:1px solid rgba(143,184,255,.22);border-radius:8px;padding:3px 9px;white-space:nowrap;
+}
+.hw-card.urgent{border-color:rgba(255,138,122,.42);box-shadow:var(--glow-line),0 12px 32px -14px rgba(255,110,100,.45)}
+.hw-card.urgent .chip{color:#FFD2CB;background:var(--error-soft);border-color:rgba(255,138,122,.34)}
+.hw-card.soon{border-color:rgba(251,191,36,.38)}
+.hw-card.soon .chip{color:#FFE9B8;background:rgba(251,191,36,.14);border-color:rgba(251,191,36,.30)}
+
+/* ---------- 课表页 ---------- */
+.sc-head{padding:10px 20px 0}
+.sc-title{display:flex;align-items:center;justify-content:space-between}
+.sc-actions{display:flex;gap:18px;font-size:14px;color:var(--primary)}
+.weeknav{display:flex;align-items:center;justify-content:center;gap:22px;margin-top:12px}
+.weeknav .wk{text-align:center}
+.weeknav .wk .n{font-size:16px;font-weight:600;color:var(--primary)}
+.weeknav .wk .d{margin-top:2px;font-size:12px;color:var(--text-2)}
+.weeknav .nav-arrow{color:var(--primary)}
+.grid{margin-top:10px;flex:1;min-height:0;display:flex;flex-direction:column}
+.grid-head{display:grid;grid-template-columns:44px repeat(7,1fr);align-items:end;height:40px}
+.grid-head .t{font-size:11px;color:var(--text-3);text-align:center;padding-bottom:6px}
+.grid-head .d{text-align:center;padding-bottom:5px}
+.grid-head .d .w{font-size:12px;color:var(--text-2)}
+.grid-head .d .n{font-size:11px;color:var(--text-3);margin-top:1px}
+.grid-head .d.today .w,.grid-head .d.today .n{color:var(--primary);font-weight:600}
+.grid-body{position:relative;flex:1;min-height:0;display:grid;grid-template-columns:44px repeat(7,1fr);grid-auto-rows:minmax(0,1fr)}
+.grid-body .time{
+  text-align:center;font-size:11px;line-height:1.35;color:var(--text-2);padding-top:6px;
+  border-top:1px solid var(--divider);
+}
+.grid-body .time .e{color:var(--text-3)}
+.grid-body .cell{border-top:1px solid var(--divider);border-left:1px solid rgba(150,170,255,.07)}
+.grid-body .cell.today{background:linear-gradient(180deg,rgba(143,184,255,.13),rgba(143,184,255,.05))}
+.grid-body .cell.strong{border-top:1px solid var(--line-strong)}
+.grid-body .time.strong{border-top:1px solid var(--line-strong)}
+.tile{
+  margin:2px 1.5px;border-radius:8px;padding:4px 4px 5px;height:calc(100% - 4px);
+  border:1px solid;position:relative;overflow:hidden;
+}
+.tile .nm{
+  font-size:11.5px;font-weight:600;line-height:1.22;color:var(--text);
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+}
+.tile.tall .nm{-webkit-line-clamp:3}
+.tile .rm{
+  margin-top:1px;font-size:10.5px;line-height:1.2;color:rgba(238,241,255,.72);
+  display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden;
+}
+.tile::after{content:"";position:absolute;inset:0;border-radius:8px;box-shadow:inset 0 1px 0 rgba(255,255,255,.10);pointer-events:none}
+.tile.blue{background:rgba(143,184,255,.20);border-color:rgba(143,184,255,.46)}
+.tile.violet{background:rgba(195,166,255,.20);border-color:rgba(195,166,255,.46)}
+.tile.teal{background:rgba(110,231,216,.16);border-color:rgba(110,231,216,.42)}
+.tile.gold{background:rgba(246,199,118,.18);border-color:rgba(246,199,118,.44)}
+.tile.conflict{background:rgba(255,138,122,.18);border-color:rgba(255,138,122,.55)}
+
+/* ---------- 我的页 ---------- */
+.mine{flex:1;min-height:0;overflow:hidden;padding:8px 16px 0}
+.acct{display:flex;align-items:center;gap:14px;padding:16px}
+.avatar{
+  width:48px;height:48px;border-radius:50%;flex:none;display:grid;place-items:center;
+  background:radial-gradient(circle at 30% 25%,rgba(190,210,255,.34),rgba(143,184,255,.14));
+  border:1px solid rgba(143,184,255,.40);color:var(--primary);
+  box-shadow:0 0 18px -4px rgba(143,184,255,.55);
+}
+.acct .nm{font-size:16px;font-weight:600}
+.acct .ph{margin-top:3px;font-size:12px;color:var(--text-2)}
+.sect{padding:16px 4px 7px;font-size:12px;color:var(--text-2)}
+.rows{border-radius:16px;overflow:hidden}
+.rowitem{display:flex;align-items:center;gap:12px;padding:13px 16px;border-top:1px solid var(--divider)}
+.rowitem:first-child{border-top:none}
+.rowitem .ic{width:22px;height:22px;flex:none}
+.rowitem .tt{font-size:15px}
+.rowitem .ds{margin-top:2px;font-size:12px;color:var(--text-2);line-height:1.4}
+.switch{width:52px;height:32px;border-radius:16px;position:relative;flex:none;background:rgba(150,170,255,.22);border:1px solid var(--line)}
+.switch i{position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#E8ECFA;box-shadow:0 2px 6px rgba(0,0,0,.4)}
+.switch.on{background:linear-gradient(90deg,#E0413D,#FF7A72);border-color:rgba(255,122,114,.6);box-shadow:0 0 14px -2px rgba(255,122,114,.55)}
+.switch.on i{left:23px}
+
+/* ============================================================
+   浅色版 · 破晓
+   思路：星星只留在顶部那片淡蓝里，越往下越淡；不加流星、不加光晕，
+   卡片用白色半透明面 + 一层很轻的蓝灰阴影分层。
+   ============================================================ */
+.light{
+  --night-top:#A9BEF5;
+  --night-mid:#E2E5FA;
+  --night-bot:#F7E6EE;
+  --nebula-blue:rgba(110,140,250,.20);
+  --nebula-violet:rgba(165,135,250,.16);
+  --nebula-teal:rgba(90,215,205,.12);
+  --surface:rgba(255,255,255,.76);
+  --surface-2:rgba(255,255,255,.88);
+  --surface-3:#FFFFFF;
+  --line:rgba(86,108,200,.16);
+  --line-strong:rgba(86,108,200,.28);
+  --divider:rgba(86,108,200,.12);
+  --text:#1B2140;
+  --text-2:#5A648C;
+  --text-3:#8A93B4;
+  --primary:#3B5BDB;
+  --primary-soft:rgba(59,91,219,.09);
+  --on-primary:#FFFFFF;
+  --select:#E0413D;
+  --warn:#B45309;
+  --error:#D92D20;
+  --error-soft:rgba(217,45,32,.09);
+  --ok:#0E9F8A;
+  --glow-card:0 12px 28px -18px rgba(60,80,180,.45);
+  --glow-line:0 0 0 .5px rgba(86,108,200,.06);
+}
+.light .phone{box-shadow:0 0 0 1px rgba(86,108,200,.22),0 30px 80px -30px rgba(40,50,110,.45)}
+/* 银河变成一条很淡的白带，像没散尽的云 */
+.light .milky{
+  background:radial-gradient(closest-side, rgba(255,255,255,.78), rgba(255,255,255,.28) 55%, transparent 100%);
+  filter:blur(26px);
+}
+.light .milky-core{
+  background:
+    radial-gradient(closest-side, rgba(255,236,244,.55), transparent 100%),
+    radial-gradient(closest-side at 60% 50%, rgba(226,240,255,.55), transparent 100%);
+  filter:blur(20px);
+}
+.light .nebula.n1{background:rgba(160,130,255,.20)}
+.light .nebula.n2{background:rgba(110,150,255,.18)}
+.light .nebula.n3{background:rgba(90,215,205,.12)}
+/* 星点：白色，靠一圈淡蓝影子在浅底上显形；最亮的几颗偏淡金 */
+.light .star{background:#FFFFFF;box-shadow:0 0 4px rgba(58,88,200,.55)}
+.light .star.s1{box-shadow:0 0 3px rgba(58,88,200,.48)}
+.light .star.s2{box-shadow:0 0 4px rgba(58,88,200,.55)}
+.light .star.s3{box-shadow:0 0 6px 1px rgba(58,88,200,.58)}
+.light .star.s4{background:#FFF7DA;box-shadow:0 0 8px 1px rgba(84,108,214,.60)}
+.light .star.warm{background:#FFF1C9}
+.light .star.cool{background:#FFFFFF}
+.light .star.s4::before,.light .star.s4::after{background:rgba(255,255,255,.98);box-shadow:0 0 3px rgba(58,88,200,.6)}
+/* 流星在浅底上只会变成一道白痕，直接不要 */
+.light .meteor{display:none}
+.light .sky-scrim{background:linear-gradient(180deg,transparent,rgba(255,255,255,.5))}
+.light .tabbar{
+  background:linear-gradient(180deg,rgba(255,255,255,.70),rgba(255,255,255,.92));
+  border-top:1px solid var(--line);
+}
+.light .tab.on svg{filter:none}
+.light .chip{color:#2B45B8;background:var(--primary-soft);border-color:rgba(59,91,219,.18)}
+.light .hw-card.urgent{border-color:rgba(217,45,32,.34);box-shadow:var(--glow-line),0 12px 28px -18px rgba(217,45,32,.35)}
+.light .hw-card.urgent .chip{color:#B3261E;background:var(--error-soft);border-color:rgba(217,45,32,.22)}
+.light .hw-card.soon{border-color:rgba(180,83,9,.32)}
+.light .hw-card.soon .chip{color:#8A4A08;background:rgba(180,83,9,.10);border-color:rgba(180,83,9,.22)}
+.light .grid-body .cell.today{background:linear-gradient(180deg,rgba(59,91,219,.07),rgba(59,91,219,.03))}
+.light .tile::after{box-shadow:inset 0 1px 0 rgba(255,255,255,.7)}
+.light .tile .rm{color:rgba(27,33,64,.66)}
+.light .tile.blue{background:#DCE8FF;border-color:#B6CBF8}
+.light .tile.violet{background:#EBE3FF;border-color:#CDB8FA}
+.light .tile.teal{background:#D9F2EE;border-color:#A3DCD2}
+.light .tile.gold{background:#FBEDD3;border-color:#E9C98F}
+.light .tile.conflict{background:#FDE4E1;border-color:#F0A9A2}
+.light .avatar{
+  background:radial-gradient(circle at 30% 25%,#FFFFFF,rgba(59,91,219,.12));
+  border:1px solid rgba(59,91,219,.26);box-shadow:none;
+}
+.light .switch{background:rgba(86,108,200,.20)}
+.light .switch i{background:#FFFFFF;box-shadow:0 2px 6px rgba(40,50,110,.28)}
+.light .switch.on{background:linear-gradient(90deg,#E0413D,#F0625C);border-color:rgba(224,65,61,.5);box-shadow:none}

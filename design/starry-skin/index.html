@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>星空皮肤 · 设计稿总览</title>
+<link rel="stylesheet" href="starry.css">
+<style>
+  body{background:#03040c;padding:26px 30px 34px}
+  .light body{background:#EEF1FA}
+  .top{display:flex;align-items:center;gap:14px;margin-bottom:20px}
+  .top h1{font-size:17px;font-weight:700;letter-spacing:.3px}
+  .top .sw{display:flex;gap:6px;margin-left:auto}
+  .top .sw a{
+    font-size:12.5px;text-decoration:none;color:var(--text-2);padding:6px 14px;border-radius:10px;
+    border:1px solid var(--line);background:var(--surface);
+  }
+  .top .sw a.on{color:var(--primary);border-color:var(--line-strong);font-weight:600}
+  .wrap{display:flex;gap:26px;align-items:flex-start}
+  .col{display:flex;flex-direction:column;gap:10px}
+  .cap{font-size:13px;color:var(--text-2);padding-left:4px}
+  .cap b{color:var(--text);font-weight:600}
+  iframe{width:390px;height:844px;border:0;border-radius:40px;background:var(--night-top)}
+  .side{width:300px;display:flex;flex-direction:column;gap:13px;padding-top:2px;color:var(--text-2)}
+  .side h2{font-size:16px;font-weight:700;letter-spacing:.3px;color:var(--text)}
+  .side p{font-size:12.5px;line-height:1.65}
+  .only-l{display:none}
+  .light .only-l{display:block}
+  .light .only-d{display:none}
+  .tok{display:flex;align-items:center;gap:10px;font-size:12px}
+  .tok i{width:26px;height:26px;border-radius:8px;border:1px solid var(--line-strong);flex:none}
+  .tok b{color:var(--text);font-weight:600;font-family:ui-monospace,Consolas,monospace;font-size:11.5px}
+  .tok .l{display:none}
+  .light .tok .d{display:none}
+  .light .tok .l{display:inline}
+  .grp{font-size:12px;color:var(--text-3);margin-top:4px}
+  .sw-blue{background:rgba(143,184,255,.20)} .light .sw-blue{background:#DCE8FF}
+  .sw-violet{background:rgba(195,166,255,.20)} .light .sw-violet{background:#EBE3FF}
+  .sw-teal{background:rgba(110,231,216,.16)} .light .sw-teal{background:#D9F2EE}
+  .sw-gold{background:rgba(246,199,118,.18)} .light .sw-gold{background:#FBEDD3}
+</style>
+</head>
+<body>
+<div class="top">
+  <h1>星空皮肤 · 设计稿</h1>
+  <div class="sw">
+    <a href="index.html" id="lk-dark">深色 · 银河</a>
+    <a href="index.html?light" id="lk-light">浅色 · 破晓</a>
+  </div>
+</div>
+
+<div class="wrap">
+  <div class="col">
+    <div class="cap"><b>作业</b> · 待完成 / 今天截止 / 三天内 / 更晚</div>
+    <iframe id="f1" title="作业"></iframe>
+  </div>
+  <div class="col">
+    <div class="cap"><b>本周课表</b> · 第 13 周 · 周五高亮</div>
+    <iframe id="f2" title="课表"></iframe>
+  </div>
+  <div class="col">
+    <div class="cap"><b>我的</b> · 账号 / 作业 / 提醒 / 课表 / 关于</div>
+    <iframe id="f3" title="我的"></iframe>
+  </div>
+
+  <div class="side">
+    <h2>取值</h2>
+    <p class="only-d">夜空三层渐变 + 斜向银河 + 三团星云 + 固定种子星点；卡片是半透明深蓝面，靠 1px 冷色描边和一层冷光阴影分层。</p>
+    <p class="only-l">破晓：顶部淡蓝、中段淡紫白、底部淡粉；星点只留在上半张并往下渐隐，不加流星、不加光晕；卡片是白色半透明面 + 一层很轻的蓝灰阴影。</p>
+
+    <div class="grp">天空</div>
+    <div class="tok"><i style="background:var(--night-top)"></i><b class="d">#040716</b><b class="l">#A9BEF5</b> 顶</div>
+    <div class="tok"><i style="background:var(--night-mid)"></i><b class="d">#0A1030</b><b class="l">#E2E5FA</b> 中</div>
+    <div class="tok"><i style="background:var(--night-bot)"></i><b class="d">#170F3E</b><b class="l">#F7E6EE</b> 底</div>
+
+    <div class="grp">面与线</div>
+    <div class="tok"><i style="background:var(--surface)"></i><b class="d">rgba(19,25,58,.74)</b><b class="l">rgba(255,255,255,.76)</b> 卡片</div>
+    <div class="tok"><i style="background:var(--line)"></i><b class="d">rgba(150,170,255,.16)</b><b class="l">rgba(86,108,200,.16)</b> 描边</div>
+
+    <div class="grp">字</div>
+    <div class="tok"><i style="background:var(--text)"></i><b class="d">#EEF1FF</b><b class="l">#1B2140</b> 主文字</div>
+    <div class="tok"><i style="background:var(--text-2)"></i><b class="d">#A6B1DE</b><b class="l">#5A648C</b> 次文字</div>
+    <div class="tok"><i style="background:var(--text-3)"></i><b class="d">#7C88B8</b><b class="l">#8A93B4</b> 弱文字</div>
+
+    <div class="grp">语义</div>
+    <div class="tok"><i style="background:var(--primary)"></i><b class="d">#8FB8FF</b><b class="l">#3B5BDB</b> 主操作</div>
+    <div class="tok"><i style="background:var(--select)"></i><b class="d">#FF7A72</b><b class="l">#E0413D</b> 已选强调</div>
+    <div class="tok"><i style="background:var(--warn)"></i><b class="d">#FBBF24</b><b class="l">#B45309</b> 临期</div>
+    <div class="tok"><i style="background:var(--error)"></i><b class="d">#FF8A7A</b><b class="l">#D92D20</b> 过期 / 冲突</div>
+
+    <div class="grp">课表四色</div>
+    <div class="tok"><i class="sw-blue"></i><b class="d">#8FB8FF</b><b class="l">#DCE8FF</b> 星蓝</div>
+    <div class="tok"><i class="sw-violet"></i><b class="d">#C3A6FF</b><b class="l">#EBE3FF</b> 星云紫</div>
+    <div class="tok"><i class="sw-teal"></i><b class="d">#6EE7D8</b><b class="l">#D9F2EE</b> 极光青</div>
+    <div class="tok"><i class="sw-gold"></i><b class="d">#F6C776</b><b class="l">#FBEDD3</b> 暖星金</div>
+  </div>
+</div>
+
+<script src="starry.js"></script>
+<script>
+(function () {
+  var light = /[?&]light\b/.test(location.search);
+  var q = '?still' + (light ? '&light' : '');
+  document.getElementById('f1').src = 'homework.html' + q;
+  document.getElementById('f2').src = 'schedule.html' + q;
+  document.getElementById('f3').src = 'mine.html' + q;
+  document.getElementById(light ? 'lk-light' : 'lk-dark').classList.add('on');
+})();
+</script>
+</body>
+</html>
