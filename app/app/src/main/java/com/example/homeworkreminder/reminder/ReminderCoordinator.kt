@@ -1,6 +1,7 @@
 package com.example.homeworkreminder.reminder
 
 import com.example.homeworkreminder.data.HomeworkCache
+import com.example.homeworkreminder.data.InboxNotice
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -19,6 +20,8 @@ internal class ReminderCoordinator(
     private val enqueue: suspend (ReminderSlot) -> Unit,
     private val notificationsAllowed: () -> Boolean,
     private val notify: (ReminderSlot, ReminderJob) -> Boolean,
+    private val notifyDiscovered: (String, InboxNotice, () -> Boolean) -> Unit = { _, _, _ -> },
+    private val clearDiscoveredExcept: (String?) -> Unit = {},
 ) {
     private val clock = clock
     private val planner = ReminderPlanner(clock)
@@ -27,6 +30,20 @@ internal class ReminderCoordinator(
     suspend fun update(transform: (ReminderState) -> ReminderState) = mutex.withLock {
         val old = readState()
         reconcile(old, transform(old))
+    }
+
+    suspend fun deliverDiscovered(owner: String, notices: List<InboxNotice>, stillCurrent: () -> Boolean) =
+        mutex.withLock {
+            val eligible = { stillCurrent() && localOwner() == owner }
+            if (!eligible() || !notificationsAllowed()) return@withLock
+            for (notice in notices) {
+                if (!eligible()) break
+                notifyDiscovered(owner, notice, eligible)
+            }
+        }
+
+    suspend fun clearDiscovered(keepCurrent: Boolean) = mutex.withLock {
+        clearDiscoveredExcept(if (keepCurrent) localOwner() else null)
     }
 
     private fun validCache(state: ReminderState): HomeworkCache? {

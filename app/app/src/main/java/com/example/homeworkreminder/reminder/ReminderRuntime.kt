@@ -18,18 +18,24 @@ import androidx.work.WorkManager
 import androidx.work.await
 import com.example.homeworkreminder.MainActivity
 import com.example.homeworkreminder.data.HomeworkCache
+import com.example.homeworkreminder.data.InboxNotice
 import com.example.homeworkreminder.data.Prefs
 import com.example.homeworkreminder.data.TestMode
 import com.example.homeworkreminder.net.currentAccount
+import com.example.homeworkreminder.net.NoticeSync
+import com.example.homeworkreminder.net.noticeSources
 import kotlinx.coroutines.CancellationException
 import java.io.IOException
 
 internal const val EXTRA_REMINDER_JOB = "reminder.job"
+internal const val EXTRA_NOTICE_OWNER = "notice.owner"
 internal const val EXTRA_OFFSET = "reminder.offset"
 internal const val EXTRA_DEADLINE = "reminder.deadline"
 internal const val REMINDER_WORK_TAG = "deadline-reminders"
 private const val EARLY_CHANNEL = "deadline_early"
 private const val URGENT_CHANNEL = "deadline_urgent"
+private const val DISCOVERED_CHANNEL = "sync_discovered"
+private const val DISCOVERED_TAG_PREFIX = "notice:"
 
 internal class ReminderRuntime private constructor(private val context: Application) {
     private val clock = Clock(System::currentTimeMillis)
@@ -37,6 +43,7 @@ internal class ReminderRuntime private constructor(private val context: Applicat
     private val alarms = context.getSystemService(AlarmManager::class.java)
     private val work by lazy { WorkManager.getInstance(context) }
     private val notifications = context.getSystemService(NotificationManager::class.java)
+    private val prefs = Prefs.get(context)
     val states get() = store.states
     val inAppSettings get() = store.inAppSettings
 
@@ -62,7 +69,7 @@ internal class ReminderRuntime private constructor(private val context: Applicat
         readState = store::read,
         saveState = store::save,
         localOwner = ::localOwner,
-        cachedHomework = { Prefs.get(context).homeworkCache() },
+        cachedHomework = prefs::homeworkCache,
         clearLegacy = { clearLegacyAlarms(context, it) },
         cancelScheduled = { slot ->
             cancelAlarm(slot)
@@ -72,9 +79,19 @@ internal class ReminderRuntime private constructor(private val context: Applicat
         enqueue = ::schedule,
         notificationsAllowed = ::canPostNotifications,
         notify = ::postNotification,
+        notifyDiscovered = ::postDiscovered,
+        clearDiscoveredExcept = ::clearDiscoveredExcept,
+    )
+
+    val noticeInbox = NoticeSync(
+        noticeSources, prefs::noticeSnapshot, prefs::saveNoticeSnapshot,
+        deliver = { owner, notices, current ->
+            reminderOperation { coordinator.deliverDiscovered(owner, notices, current) }
+        },
     )
 
     suspend fun refresh() = reminderOperation {
+        coordinator.clearDiscovered(keepCurrent = true)
         coordinator.update { state ->
             // 测试模式：总开关强制打开，否则测试档位排不进去。
             val settings = if (TestMode.alwaysTestReminders && !state.settings.enabled) {
@@ -98,6 +115,7 @@ internal class ReminderRuntime private constructor(private val context: Applicat
     }
 
     suspend fun clearAccount() = reminderOperation {
+        coordinator.clearDiscovered(keepCurrent = false)
         coordinator.update { it.copy(accountMarker = null) }
     }
 
@@ -143,21 +161,55 @@ internal class ReminderRuntime private constructor(private val context: Applicat
             .setData(identity(key, "open"))
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(EXTRA_REMINDER_JOB, job.id)
-        val tap = PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val remainingMillis = slot.deadline - clock.nowMillis()
         if (remainingMillis <= 0) return false
         val remaining = if (remainingMillis < MINUTE_MS) "不到 1 分钟"
             else formatOffset(((remainingMillis + MINUTE_MS - 1) / MINUTE_MS).toInt())
         val body = "${job.title} 还剩 $remaining"
-        val notification = NotificationCompat.Builder(context, if (urgent) URGENT_CHANNEL else EARLY_CHANNEL)
+        val notification = notificationBuilder(if (urgent) URGENT_CHANNEL else EARLY_CHANNEL, open,
+            "【${job.course}】作业即将截止", body).build()
+        notifications.notify(reminderNotificationId(key), 0, notification)
+        return true
+    }
+
+    private fun postDiscovered(owner: String, entry: InboxNotice, stillCurrent: () -> Boolean) {
+        notifications.createNotificationChannel(
+            NotificationChannel(DISCOVERED_CHANNEL, "同步发现", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "同步收件箱时发现的考试和其他通知"
+            },
+        )
+        val tag = "$DISCOVERED_TAG_PREFIX$owner:${entry.sourceId}:${entry.notice.key}"
+        val open = Intent(context, MainActivity::class.java)
+            .setData(Uri.Builder().scheme("homeworkreminder").authority("notice")
+                .appendPath(owner).appendPath(entry.sourceId).appendPath(entry.notice.key).build())
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(EXTRA_NOTICE_OWNER, owner)
+        val body = "${entry.notice.course} · ${entry.notice.title}"
+        val notification = notificationBuilder(DISCOVERED_CHANNEL, open, "同步发现 · ${entry.sourceName}", body).build()
+        if (!stillCurrent()) return
+        notifications.notify(tag, 0, notification)
+        if (!stillCurrent()) notifications.cancel(tag, 0)
+    }
+
+    private fun clearDiscoveredExcept(owner: String?) {
+        val keepPrefix = owner?.let { "$DISCOVERED_TAG_PREFIX$it:" }
+        for (notification in notifications.activeNotifications) {
+            val tag = notification.tag ?: continue
+            if (tag.startsWith(DISCOVERED_TAG_PREFIX) && (keepPrefix == null || !tag.startsWith(keepPrefix))) {
+                notifications.cancel(tag, notification.id)
+            }
+        }
+    }
+
+    private fun notificationBuilder(channel: String, open: Intent, title: String, body: String): NotificationCompat.Builder {
+        val tap = PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        return NotificationCompat.Builder(context, channel)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
-            .setContentTitle("【${job.course}】作业即将截止")
+            .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setOnlyAlertOnce(true).setAutoCancel(true).setContentIntent(tap).build()
-        notifications.notify(reminderNotificationId(key), 0, notification)
-        return true
+            .setOnlyAlertOnce(true).setAutoCancel(true).setContentIntent(tap)
     }
 
     private fun createChannels() {

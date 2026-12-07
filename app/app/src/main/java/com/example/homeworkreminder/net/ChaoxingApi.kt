@@ -59,6 +59,7 @@ internal class ChaoxingApi(
     private val nowMillis: () -> Long = System::currentTimeMillis,
     private val onAnswerLink: (String) -> Unit = {},
     private val loadDetailPage: (suspend (HttpUrl) -> LoadedPage)? = null,
+    private val loadNoticePage: suspend (HttpUrl) -> String = load,
 ) {
     internal var listStructure: SyncDiagnostic.ListStructure? = null
         private set
@@ -72,6 +73,7 @@ internal class ChaoxingApi(
         ) = ChaoxingApi(
             load = { loadChaoxingPage(it, userAgent, stillCurrent, onRedirect, onResponse).body },
             loadDetailPage = { loadChaoxingPage(it, userAgent, stillCurrent) },
+            loadNoticePage = { loadChaoxingPage(it, userAgent, stillCurrent, keepPage = true).body },
             onAnswerLink = onAnswerLink,
         )
     }
@@ -91,8 +93,12 @@ internal class ChaoxingApi(
         }
     }
 
-    suspend fun fetchCourses(): List<Course> {
-        val html = load(COURSE_LIST_URL)
+    suspend fun fetchCourses(): List<Course> = fetchCourses(load)
+
+    internal suspend fun fetchNoticeCourses(): List<Course> = fetchCourses(loadNoticePage)
+
+    private suspend fun fetchCourses(loadPage: suspend (HttpUrl) -> String): List<Course> {
+        val html = loadPage(COURSE_LIST_URL)
         return withContext(Dispatchers.Default) { parseCourseList(html) }
     }
 
@@ -105,25 +111,37 @@ internal class ChaoxingApi(
         return builder.build()
     }
 
-    internal suspend fun fetchWorkList(course: Course): List<HomeworkTask> {
-        val first = workListUrl(course, 1)
-        val page = loadWorkList(first, course)
+    internal suspend fun fetchWorkList(course: Course): List<HomeworkTask> =
+        fetchTaskPages(course, HomeworkTask::key, { a, b -> a.status != b.status }) { url -> loadWorkList(url, course) }
+
+    internal suspend fun fetchExamRows(course: Course): List<HtmlParsers.ExamListRow> =
+        fetchTaskPages(course, HtmlParsers.ExamListRow::key, { a, b -> a != b }) { url ->
+            val html = loadNoticePage(url)
+            withContext(Dispatchers.Default) { HtmlParsers.parseExamListPage(html, course) }
+        }
+
+    private suspend fun <T : Any> fetchTaskPages(
+        course: Course,
+        key: (T) -> String,
+        conflicts: (T, T) -> Boolean,
+        loadPage: suspend (HttpUrl) -> HtmlParsers.TaskListPage<T>,
+    ): List<T> {
+        val page = loadPage(workListUrl(course, 1))
         if (page.empty) return emptyList()
         // 第 1 页的 #totalPage 是唯一的完整根证据；缺失就不宣称读完了。
         if (page.totalPage < 1) throw UnrecognizedWorkList(SyncDiagnostic.Reason.Category.LIST_INCOMPLETE)
-        val tasks = linkedMapOf<String, HomeworkTask>()
-        fun merge(rows: List<HomeworkTask>) {
+        val tasks = linkedMapOf<String, T>()
+        fun merge(rows: List<T>) {
             for (task in rows) {
-                val previous = tasks.putIfAbsent(task.key, task)
-                if (previous != null && previous.status != task.status) {
+                val previous = tasks.putIfAbsent(key(task), task)
+                if (previous != null && conflicts(previous, task)) {
                     throw UnrecognizedWorkList(SyncDiagnostic.Reason.Category.LIST_STATUS_CONFLICT)
                 }
             }
         }
         merge(page.tasks)
         for (number in 2..page.totalPage) {
-            val url = workListUrl(course, number)
-            val next = loadWorkList(url, course)
+            val next = loadPage(workListUrl(course, number))
             if (next.empty || next.tasks.isEmpty()) throw UnrecognizedWorkList(SyncDiagnostic.Reason.Category.LIST_INCOMPLETE)
             if (next.totalPage > 0 && next.totalPage != page.totalPage) {
                 throw UnrecognizedWorkList(SyncDiagnostic.Reason.Category.LIST_INCOMPLETE)
@@ -136,7 +154,7 @@ internal class ChaoxingApi(
         return tasks.values.toList()
     }
 
-    private suspend fun loadWorkList(url: HttpUrl, course: Course): HtmlParsers.TaskListPage {
+    private suspend fun loadWorkList(url: HttpUrl, course: Course): HtmlParsers.TaskListPage<HomeworkTask> {
         listStructure = null
         val html = load(url)
         return withContext(Dispatchers.Default) {
@@ -274,6 +292,7 @@ private suspend fun loadChaoxingPage(
     stillCurrent: () -> Boolean,
     onRedirect: () -> Unit = {},
     onResponse: (WorkListResponse) -> Unit = {},
+    keepPage: Boolean = false,
 ): LoadedPage = withContext(Dispatchers.IO) {
     var target = url
     val cookies = CookieManager.getInstance()
@@ -281,6 +300,9 @@ private suspend fun loadChaoxingPage(
         coroutineContext.ensureActive()
         if (!stillCurrent()) throw HomeworkSessionChanged()
         if (target.host == "passport2.chaoxing.com" || target.host == "passport2-api.chaoxing.com") throw LoginRequired()
+        if (keepPage && (target.encodedPath != url.encodedPath || target.encodedQuery != url.encodedQuery)) {
+            throw UnrecognizedRedirect()
+        }
         if (!target.isHttps || target.port != 443 || target.host !in MOOC_HOSTS ||
             target.username.isNotEmpty() || target.password.isNotEmpty()
         ) throw UnrecognizedRedirect()

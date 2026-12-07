@@ -148,6 +148,7 @@ internal fun HomeworkScreen(
     loginExpired: Boolean = false,
     reminderTarget: String? = null,
     onReminderTargetShown: () -> Unit = {},
+    onOpenNotices: () -> Unit,
 ) {
     val listState = rememberLazyListState()
     val awaitingFirstSnapshot = remember { snapshot == null }
@@ -185,7 +186,10 @@ internal fun HomeworkScreen(
     val activeModule = module
     BackHandler(enabled = activeModule != null) { module = null }
     Column(modifier.fillMaxSize()) {
-        HomeworkSummaryBar(snapshot, partitions, now, syncing, onSync, showingCache, activeModule ?: HomeworkSection.PENDING) { module = it.takeUnless { section -> section == HomeworkSection.PENDING } }
+        HomeworkSummaryBar(snapshot, partitions, now, syncing, onSync, showingCache,
+            activeModule ?: HomeworkSection.PENDING, onOpenNotices) {
+            module = it.takeUnless { section -> section == HomeworkSection.PENDING }
+        }
         HomeworkNotice(
             snapshot = snapshot,
             syncing = syncing,
@@ -312,6 +316,7 @@ private fun HomeworkSummaryBar(
     onSync: () -> Unit,
     showingCache: Boolean,
     selectedSection: HomeworkSection,
+    onOpenNotices: () -> Unit,
     onOpenModule: (HomeworkSection) -> Unit,
 ) {
     Surface(color = MaterialTheme.colorScheme.surface) {
@@ -321,6 +326,7 @@ private fun HomeworkSummaryBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TypewriterTitle("作业", Modifier.weight(1f))
+                TextButton(onClick = onOpenNotices) { Text("通知") }
                 IconButton(onClick = onSync, enabled = !syncing) {
                     Icon(Icons.Outlined.Refresh, contentDescription = "同步作业")
                 }

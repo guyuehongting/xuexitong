@@ -1,12 +1,16 @@
 package com.example.homeworkreminder.net
 
+import com.example.homeworkreminder.data.Course
+import com.example.homeworkreminder.data.HomeworkCache
 import com.example.homeworkreminder.data.HomeworkTask
+import com.example.homeworkreminder.data.Notice
 import com.example.homeworkreminder.data.TaskStatus
 import com.example.homeworkreminder.data.statusFromCode
 import com.example.homeworkreminder.data.statusFromText
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import java.time.Instant
@@ -29,6 +33,7 @@ internal object HtmlParsers {
     private val detailLabel = Regex("截止时间|结束时间|开始时间|发布时间")
     private val startField = field("开始时间|发布时间")
     private val endField = field("截止时间|结束时间")
+    private val noticeTimeField = field("开始时间|发布时间|截止时间|结束时间")
     private val datePart = Regex("(?:([0-9]{4})[-/.年])?([0-9]{1,2})[-/.月]([0-9]{1,2})日?\\s+([0-9]{1,2})[:：]([0-9]{2})(?:[:：]([0-9]{2}))?")
     private val publicationDate = Regex("^($FULL_DATE)(?=\\s|$)")
     private val display = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm").withZone(PLATFORM_ZONE)
@@ -37,12 +42,14 @@ internal object HtmlParsers {
      * 一页作业列表：第 1 页带 #pageNum/#totalPage，后续页只返回行片段。
      * totalPage 为 0 表示该页没有给出总页数（续页片段），由调用方决定是否可接受。
      */
-    data class TaskListPage(
-        val tasks: List<HomeworkTask>,
+    data class TaskListPage<T>(
+        val tasks: List<T>,
         val totalPage: Int,
         val pageNum: Int,
         val empty: Boolean,
     )
+
+    data class ExamListRow(val key: String, val notice: Notice?)
 
     private fun hasContinuation(doc: Document) = doc.selectFirst(".pagination, .pager") != null ||
         doc.select("a[rel][href], link[rel][href]").any { node ->
@@ -53,7 +60,45 @@ internal object HtmlParsers {
     fun parseTaskListPage(
         html: String, courseId: String, classId: String, courseName: String, base: String,
         onStructure: (SyncDiagnostic.ListStructure) -> Unit = {},
-    ): TaskListPage {
+    ): TaskListPage<HomeworkTask> {
+        val page = parseListPage(html, onStructure) { node -> parseRow(node, courseId, classId, courseName, base) }
+        val statuses = mutableMapOf<String, String>()
+        for (task in page.tasks) {
+            val previous = statuses.putIfAbsent(task.key, task.status)
+            if (previous != null && previous != task.status) {
+                throw UnrecognizedWorkList(SyncDiagnostic.Reason.Category.LIST_STATUS_CONFLICT)
+            }
+        }
+        return page
+    }
+
+    fun parseExamListPage(html: String, course: Course): TaskListPage<ExamListRow> =
+        parseListPage(html, allowHomeworkEmpty = false) { node ->
+            // 仅支持显式类型的合成结构。缺字段或未知值可能意味着页面改版，不能当作空快照。
+            val type = node.attr("taskType").trim().lowercase()
+            if (!isVisible(node) || type !in setOf("work", "exam")) throw UnrecognizedPage()
+            val title = node.selectFirst("p, h3")?.text()?.trim()?.takeIf(String::isNotEmpty)
+                ?: throw UnrecognizedPage()
+            val id = node.attr("data1").trim().ifEmpty { null }
+            val time = noticeTimeField.find(node.text())?.value
+            val rowIdentity = when {
+                id != null -> "id\u0000$id"
+                type == "work" && node.attr("data").isNotBlank() -> "link\u0000${node.attr("data")}"
+                else -> "display\u0000$title\u0000${time.orEmpty()}"
+            }
+            val key = HomeworkCache.ownerKey("${course.courseId}\u0000${course.classId}\u0000$type\u0000$rowIdentity")
+            val notice = if (type == "exam") Notice(
+                key, title, course.name.ifBlank { "课程 ${course.courseId}" }, time, id != null,
+            ) else null
+            ExamListRow(key, notice)
+        }
+
+    private fun <T> parseListPage(
+        html: String,
+        onStructure: (SyncDiagnostic.ListStructure) -> Unit = {},
+        allowHomeworkEmpty: Boolean = true,
+        parseRow: (Element) -> T,
+    ): TaskListPage<T> {
         val doc = Jsoup.parse(html)
         val totalPage = doc.selectFirst("#totalPage")?.attr("value")?.toIntOrNull() ?: 0
         val rows = doc.select("li[onclick*=goTask]")
@@ -68,24 +113,16 @@ internal object HtmlParsers {
             isVisible(node) && node.text().trimEnd('。', '！', '!', '…').trim() in emptyListMessages
         }
         if (rows.isEmpty()) {
-            if (emptyMarker && totalPage <= 1) {
+            if (allowHomeworkEmpty && emptyMarker && totalPage <= 1) {
                 return TaskListPage(emptyList(), maxOf(totalPage, 1), maxOf(pageNum, 1), true)
             }
             throw UnrecognizedWorkList(hint ?: SyncDiagnostic.Reason.Category.LIST_CONTAINER)
         }
         if (emptyMarker) throw UnrecognizedWorkList(SyncDiagnostic.Reason.Category.LIST_EMPTY_MARKER)
-        val tasks = rows.map { node -> parseRow(node, courseId, classId, courseName, base) }
-        val statuses = mutableMapOf<String, String>()
-        for (task in tasks) {
-            val previous = statuses.putIfAbsent(task.key, task.status)
-            if (previous != null && previous != task.status) {
-                throw UnrecognizedWorkList(SyncDiagnostic.Reason.Category.LIST_STATUS_CONFLICT)
-            }
-        }
-        return TaskListPage(tasks, totalPage, maxOf(pageNum, 1), false)
+        return TaskListPage(rows.map(parseRow), totalPage, maxOf(pageNum, 1), false)
     }
 
-    private fun parseRow(node: org.jsoup.nodes.Element, courseId: String, classId: String, courseName: String, base: String): HomeworkTask {
+    private fun parseRow(node: Element, courseId: String, classId: String, courseName: String, base: String): HomeworkTask {
         val candidates = listOf(node.attr("data")) + node.select("a[href]").map { it.attr("href") } +
             listOfNotNull(workLiteral(node.attr("onclick")))
         val rawLink = candidates.map { it.trim() }.firstOrNull { it.isNotEmpty() }

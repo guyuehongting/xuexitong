@@ -31,10 +31,27 @@ class Prefs private constructor(context: Context) {
 
     @Synchronized
     internal fun saveHtmlHomeworkCache(cache: HomeworkCache, stillCurrent: () -> Boolean): Boolean =
-        saveSnapshot(KEY_HTML_HOMEWORK_CACHE, cache, stillCurrent)
+        saveSnapshot(KEY_HTML_HOMEWORK_CACHE, cache.encode(), stillCurrent)
 
-    private fun saveSnapshot(key: String, cache: HomeworkCache, stillCurrent: () -> Boolean): Boolean {
-        val updated = cache.encode()
+    private fun noticeKey(owner: String, source: String) = "notice_inbox_v1_${owner}_$source"
+
+    @Synchronized
+    internal fun noticeSnapshot(owner: String, source: String): NoticeSnapshot? =
+        NoticeSnapshot.decode(sp.getString(noticeKey(owner, source), null))
+
+    @Synchronized
+    internal fun saveNoticeSnapshot(
+        owner: String, source: String, snapshot: NoticeSnapshot, stillCurrent: () -> Boolean,
+    ): Boolean = saveSnapshot(noticeKey(owner, source), snapshot.encode(), stillCurrent)
+
+    @Synchronized
+    internal fun clearNoticeSnapshots(owner: String): Boolean {
+        val editor = sp.edit()
+        for (key in sp.all.keys.filter { it.startsWith(noticeKey(owner, "")) }) editor.remove(key)
+        return editor.commit()
+    }
+
+    private fun saveSnapshot(key: String, updated: String, stillCurrent: () -> Boolean): Boolean {
         val previous = sp.getString(key, null)
         if (!stillCurrent()) return false
         if (sp.edit().putString(key, updated).commit() && stillCurrent()) return true

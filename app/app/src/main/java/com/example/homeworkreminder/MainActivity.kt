@@ -46,7 +46,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.lifecycleScope
 import com.example.homeworkreminder.data.HomeworkCache
+import com.example.homeworkreminder.data.InboxNotice
 import com.example.homeworkreminder.data.TestMode
+import com.example.homeworkreminder.data.demoInbox
 import com.example.homeworkreminder.data.SubmittedMark
 import com.example.homeworkreminder.data.SubmittedMarks
 import com.example.homeworkreminder.ui.SubmitSuccessSignal
@@ -64,17 +66,20 @@ import kotlinx.coroutines.delay
 import com.example.homeworkreminder.net.WorkListResponse
 import com.example.homeworkreminder.net.ChaoxingApi
 import com.example.homeworkreminder.net.HomeworkSync
+import com.example.homeworkreminder.net.NoticeSync
 import com.example.homeworkreminder.net.HomeworkDetails
 import com.example.homeworkreminder.ui.HomeworkWebActivity
 import com.example.homeworkreminder.ui.NavDiag
 import com.example.homeworkreminder.net.currentAccount
 import com.example.homeworkreminder.reminder.isReminderJobId
 import com.example.homeworkreminder.reminder.EXTRA_REMINDER_JOB
+import com.example.homeworkreminder.reminder.EXTRA_NOTICE_OWNER
 import com.example.homeworkreminder.reminder.ReminderRuntime
 import com.example.homeworkreminder.ui.HomeworkScreen
 import com.example.homeworkreminder.ui.InAppReminderDialogue
 import com.example.homeworkreminder.ui.LoginActivity
 import com.example.homeworkreminder.ui.MineScreen
+import com.example.homeworkreminder.ui.NoticeInboxScreen
 import com.example.homeworkreminder.ui.ScheduleScreen
 import com.example.homeworkreminder.ui.SubmitSuccessOverlay
 import com.example.homeworkreminder.ui.shouldAutoSyncOnLaunch
@@ -114,6 +119,15 @@ class MainActivity : ComponentActivity() {
     private lateinit var homeworkSync: HomeworkSync
     private lateinit var reminders: ReminderRuntime
     private var reminderTarget by mutableStateOf<String?>(null)
+    private var inboxOpen by mutableStateOf(false)
+    private var inboxIntentCount by mutableStateOf(0)
+    private var inboxNotices by mutableStateOf<List<InboxNotice>>(emptyList())
+    private var demoNotices by mutableStateOf(demoInbox)
+    private var noticeStatus by mutableStateOf<String?>(null)
+    private var noticeSyncing by mutableStateOf(false)
+    private var noticeJob: Job? = null
+    @Volatile private var noticeGeneration = 0
+    private var noticeLoadRevision = 0
     private var resumed by mutableStateOf(false)
     private var suppressInApp by mutableStateOf(false)
     private var homeworkDotEnabled by mutableStateOf(false)
@@ -122,6 +136,7 @@ class MainActivity : ComponentActivity() {
     private var inAppBatch by mutableStateOf<List<HomeworkCache.Entry>>(emptyList())
     private val openLogin = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
+            resetNoticeAccount()
             account = currentAccount()
             signedIn = account != null
             loginExpired = false
@@ -134,6 +149,7 @@ class MainActivity : ComponentActivity() {
             cacheAccountUnconfirmed = false
             syncDiagnostic = null
             error = null
+            if (inboxOpen) reloadNoticeInbox()
             refreshReminders()
         }
     }
@@ -147,7 +163,6 @@ class MainActivity : ComponentActivity() {
         motionEnabled = prefs.motionEnabled()
         homeworkDotEnabled = prefs.homeworkDotEnabled()
         reminders = ReminderRuntime.get(this)
-        receiveReminder(intent)
         homeworkSync = HomeworkSync(
             prefs::homeworkCache, { SubmittedMarks(prefs, it).all() },
             { owner, ids -> SubmittedMarks(prefs, owner).removeAll(ids) },
@@ -164,6 +179,11 @@ class MainActivity : ComponentActivity() {
         }
         showingCache = snapshot != null
         cacheAccountUnconfirmed = account == null && snapshot != null
+        inboxOpen = savedInstanceState?.getBoolean("notice.inbox.open") == true
+        val demoRead = savedInstanceState?.getStringArrayList("notice.demo.read").orEmpty()
+        demoNotices = demoInbox.map { it.copy(isRead = it.isRead || it.notice.key in demoRead) }
+        if (inboxOpen) reloadNoticeInbox()
+        receiveReminder(intent)
         setContent {
             HomeworkTheme(motionEnabled = motionEnabled) {
                 LaunchedEffect(Unit) {
@@ -172,8 +192,11 @@ class MainActivity : ComponentActivity() {
                 }
                 InAppReminderHost()
                 Surface(Modifier.fillMaxSize()) {
-                    AppRoot(reminderTarget, scheduleEditing, { scheduleEditing = it }, dot = { openList ->
-                        HomeworkDotHost(openList)
+                    AppRoot(reminderTarget, inboxIntentCount, scheduleEditing, { scheduleEditing = it }, dot = { openList ->
+                        HomeworkDotHost {
+                            inboxOpen = false
+                            openList()
+                        }
                     }, overlay = {
                         SubmitSuccessOverlay(resumed)
                     }, mine = { modifier ->
@@ -203,25 +226,55 @@ class MainActivity : ComponentActivity() {
                         val owner = account
                         val ownerMarker = remember(owner) { owner?.let { HomeworkCache.ownerKey(it) } }
                         key(ownerMarker ?: "offline") {
-                            HomeworkScreen(
-                                snapshot, showingCache, signedIn, syncing, error, ::login, ::syncHomework, modifier,
-                                detailIds = details?.targetsFor(snapshot)?.keys.orEmpty(),
-                                onOpenDetail = ::openHomeworkDetail,
-                                detailPendingId = detailRequest,
-                                syncProgress = syncProgress,
-                                onCancel = { if (!savingHomework) syncJob?.cancel() },
-                                saving = savingHomework,
-                                loginExpired = loginExpired,
-                                diagnostic = syncDiagnostic,
-                                cacheAccountUnconfirmed = cacheAccountUnconfirmed,
-                                reminderTarget = reminderTarget,
-                                onReminderTargetShown = { reminderTarget = null },
-                            )
+                            val homeworkState = rememberSaveableStateHolder()
+                            if (inboxOpen) {
+                                val demo = owner == null && TestMode.demoMode
+                                val available = reminders.noticeInbox.hasEnabledSources
+                                val status = when {
+                                    demo -> "演示模式 · 示例通知"
+                                    noticeSyncing -> "正在同步通知"
+                                    noticeStatus != null -> noticeStatus
+                                    !available -> "考试和其他通知来源暂未开启"
+                                    !signedIn -> "登录学习通后可同步通知"
+                                    else -> null
+                                }
+                                NoticeInboxScreen(
+                                    if (demo) demoNotices else inboxNotices, status, noticeSyncing,
+                                    onBack = { inboxOpen = false },
+                                    onRefresh = if (available && signedIn && !clearingReminderAccount) ::syncNoticeInbox else null,
+                                    onRead = ::markNoticeRead,
+                                    modifier = modifier,
+                                )
+                            } else {
+                                homeworkState.SaveableStateProvider("list") {
+                                    HomeworkScreen(
+                                        snapshot, showingCache, signedIn, syncing, error, ::login, ::syncHomework, modifier,
+                                        detailIds = details?.targetsFor(snapshot)?.keys.orEmpty(),
+                                        onOpenDetail = ::openHomeworkDetail,
+                                        detailPendingId = detailRequest,
+                                        syncProgress = syncProgress,
+                                        onCancel = { if (!savingHomework) syncJob?.cancel() },
+                                        saving = savingHomework,
+                                        loginExpired = loginExpired,
+                                        diagnostic = syncDiagnostic,
+                                        cacheAccountUnconfirmed = cacheAccountUnconfirmed,
+                                        reminderTarget = reminderTarget,
+                                        onReminderTargetShown = { reminderTarget = null },
+                                        onOpenNotices = ::openNoticeInbox,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("notice.inbox.open", inboxOpen)
+        outState.putStringArrayList("notice.demo.read", ArrayList(demoNotices.filter { it.isRead }.map { it.notice.key }))
     }
 
     override fun onResume() {
@@ -391,6 +444,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun adoptAccount(live: String?) {
+        resetNoticeAccount()
         inAppBatch = emptyList()
         details = null
         detailRequest = null
@@ -404,6 +458,7 @@ class MainActivity : ComponentActivity() {
         }
         showingCache = snapshot != null
         cacheAccountUnconfirmed = live == null && snapshot != null
+        if (inboxOpen) reloadNoticeInbox()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -412,12 +467,101 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun receiveReminder(intent: Intent) {
+        val noticeOwner = intent.getStringExtra(EXTRA_NOTICE_OWNER)
+        if (noticeOwner != null) {
+            intent.removeExtra(EXTRA_NOTICE_OWNER)
+            if (account?.let(HomeworkCache::ownerKey) == noticeOwner && currentAccount() == account) {
+                suppressInApp = true
+                inAppBatch = emptyList()
+                reminderTarget = null
+                inboxIntentCount++
+                openNoticeInbox()
+            }
+        }
         val target = intent.getStringExtra(EXTRA_REMINDER_JOB) ?: return
         intent.removeExtra(EXTRA_REMINDER_JOB)
         if (isReminderJobId(target)) {
+            inboxOpen = false
             suppressInApp = true
             inAppBatch = emptyList()
             reminderTarget = target
+        }
+    }
+
+    private fun openNoticeInbox() {
+        inboxOpen = true
+        reloadNoticeInbox()
+    }
+
+    private fun cancelNoticeSync() {
+        noticeGeneration++
+        noticeJob?.cancel()
+        noticeJob = null
+        noticeSyncing = false
+        noticeStatus = null
+    }
+
+    private fun resetNoticeAccount() {
+        cancelNoticeSync()
+        inboxNotices = emptyList()
+    }
+
+    private fun noticeSession(owner: String, generation: Int): () -> Boolean =
+        { noticeGeneration == generation && account == owner && currentAccount() == owner }
+
+    private fun reloadNoticeInbox() {
+        val owner = account ?: return
+        val stillCurrent = noticeSession(owner, noticeGeneration)
+        val revision = ++noticeLoadRevision
+        lifecycleScope.launch {
+            val saved = withContext(Dispatchers.IO) { reminders.noticeInbox.restore(owner) }
+            if (revision == noticeLoadRevision && stillCurrent()) inboxNotices = saved
+        }
+    }
+
+    private fun markNoticeRead(entry: InboxNotice) {
+        if (clearingReminderAccount) return
+        val owner = account
+        if (owner == null && TestMode.demoMode) {
+            demoNotices = demoNotices.map { if (it == entry) it.copy(isRead = true) else it }
+            return
+        }
+        if (owner == null) return
+        val stillCurrent = noticeSession(owner, noticeGeneration)
+        lifecycleScope.launch {
+            val saved = withContext(Dispatchers.IO) { reminders.noticeInbox.markRead(owner, entry, stillCurrent) }
+            if (stillCurrent()) {
+                if (saved) reloadNoticeInbox() else toast("未能标记已读，请重试。")
+            }
+        }
+    }
+
+    private fun syncNoticeInbox() {
+        if (!reminders.noticeInbox.hasEnabledSources || !signedIn || clearingReminderAccount || noticeSyncing) return
+        val owner = account ?: return
+        val generation = noticeGeneration
+        val stillCurrent = noticeSession(owner, generation)
+        val api = ChaoxingApi.forAndroid(WebSettings.getDefaultUserAgent(this), stillCurrent = stillCurrent)
+        noticeSyncing = true
+        noticeStatus = null
+        noticeJob = lifecycleScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { reminders.noticeInbox.refresh(owner, api, stillCurrent) }
+                if (!stillCurrent()) return@launch
+                noticeStatus = when (result) {
+                    NoticeSync.Result.AlreadyRunning -> "上一次通知同步仍在结束，请稍后重试。"
+                    NoticeSync.Result.SessionChanged -> "登录状态已变更，请重试。"
+                    is NoticeSync.Result.Finished -> when {
+                        result.failedSources.isNotEmpty() ->
+                            "${result.failedSources.joinToString("、")}同步未完成，请稍后重试。"
+                        result.deliveryFailed -> "已更新收件箱，系统通知发送失败。"
+                        else -> null
+                    }
+                }
+                reloadNoticeInbox()
+            } finally {
+                if (noticeGeneration == generation) noticeSyncing = false
+            }
         }
     }
 
@@ -445,6 +589,7 @@ class MainActivity : ComponentActivity() {
     private fun addAccount(done: () -> Unit) {
         if (syncing || clearingReminderAccount) return
         clearingReminderAccount = true
+        cancelNoticeSync()
         lifecycleScope.launch {
             try {
                 clearSessionCookies()
@@ -466,6 +611,7 @@ class MainActivity : ComponentActivity() {
     private fun switchAccount(target: AccountSlot, done: () -> Unit) {
         if (syncing || clearingReminderAccount || target.uid == account) return
         clearingReminderAccount = true
+        cancelNoticeSync()
         lifecycleScope.launch {
             try {
                 val previous = snapshotCookies()
@@ -475,6 +621,7 @@ class MainActivity : ComponentActivity() {
                     toast("切换失败，该账号可能需要重新登录")
                     if (!restored) {
                         clearSessionCookies()
+                        resetNoticeAccount()
                         signedIn = false
                         loginExpired = owner != null
                     }
@@ -498,6 +645,7 @@ class MainActivity : ComponentActivity() {
         if (syncing || clearingReminderAccount) return
         val uid = account
         clearingReminderAccount = true
+        cancelNoticeSync()
         lifecycleScope.launch {
             try {
                 clearSessionCookies()
@@ -508,7 +656,8 @@ class MainActivity : ComponentActivity() {
                     val cache = prefs.clearHomeworkCache()
                     val dots = uid == null || prefs.clearClickedHomeworkDots(uid)
                     val profile = uid == null || prefs.clearAccountProfile(uid)
-                    slot && cache && dots && profile
+                    val notices = uid == null || prefs.clearNoticeSnapshots(HomeworkCache.ownerKey(uid))
+                    slot && cache && dots && profile && notices
                 }
                 try {
                     withContext(Dispatchers.IO) { reminders.clearAccount() }
@@ -517,6 +666,7 @@ class MainActivity : ComponentActivity() {
                     reminderError = "未能清理旧账号的提醒设置。"
                 }
                 account = null
+                resetNoticeAccount()
                 signedIn = false
                 loginExpired = false
                 snapshot = null
@@ -541,6 +691,7 @@ class MainActivity : ComponentActivity() {
         if (syncing || clearingReminderAccount) return
         inAppBatch = emptyList()
         clearingReminderAccount = true
+        cancelNoticeSync()
         lifecycleScope.launch {
             try {
                 reminderRefresh?.cancelAndJoin()
@@ -559,6 +710,7 @@ class MainActivity : ComponentActivity() {
             syncDiagnostic = null
             error = null
             account = null
+            resetNoticeAccount()
             signedIn = false
             openLogin.launch(Intent(this@MainActivity, LoginActivity::class.java))
         }
@@ -616,6 +768,7 @@ class MainActivity : ComponentActivity() {
                         showingCache = false
                         cacheAccountUnconfirmed = false
                         refreshReminders()
+                        syncNoticeInbox()
                         val request = detailRequest
                         val requestAccount = detailRequestAccount
                         if (request != null) {
@@ -630,6 +783,7 @@ class MainActivity : ComponentActivity() {
                     is HomeworkSync.Result.Failure -> error = when (result) {
                         HomeworkSync.Result.Failure.ALREADY_RUNNING -> "正在同步作业，请稍后再试。"
                         HomeworkSync.Result.Failure.LOGIN_EXPIRED -> {
+                            cancelNoticeSync()
                             details = null
                             signedIn = false
                             loginExpired = true
@@ -682,6 +836,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun AppRoot(
     reminderTarget: String?,
+    inboxIntentCount: Int,
     immersive: Boolean,
     onImmersiveChange: (Boolean) -> Unit,
     dot: @Composable (() -> Unit) -> Unit,
@@ -695,6 +850,12 @@ private fun AppRoot(
     // 外部提醒只回作业页：先退出课表编辑态，避免留下被隐藏的 tab
     LaunchedEffect(reminderTarget) {
         if (reminderTarget != null) {
+            onImmersiveChange(false)
+            tab = 0
+        }
+    }
+    LaunchedEffect(inboxIntentCount) {
+        if (inboxIntentCount > 0) {
             onImmersiveChange(false)
             tab = 0
         }
