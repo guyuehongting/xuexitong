@@ -53,7 +53,6 @@ internal fun WeekCalibrationDialog(
     initialDayOfWeek: Int,
     saving: Boolean,
     today: LocalDate,
-    importing: Boolean,
     error: String?,
     onDismiss: () -> Unit,
     onConfirm: (week: Int, dayOfWeek: Int) -> Unit,
@@ -105,13 +104,13 @@ internal fun WeekCalibrationDialog(
                     color = MaterialTheme.colorScheme.primary)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onDismiss, enabled = !saving, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text(if (importing) "取消导入" else "取消")
+                        Text("取消")
                     }
                     TextButton(
                         onClick = { onConfirm(week, day) },
                         enabled = !saving,
                         modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text(if (saving) "正在保存…" else if (importing) "确认导入" else "保存日期") }
+                    ) { Text(if (saving) "正在保存…" else "保存日期") }
                 }
             }
     }

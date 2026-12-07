@@ -5,15 +5,23 @@ import com.example.homeworkreminder.data.Course
 import com.example.homeworkreminder.data.HomeworkTask
 import com.example.homeworkreminder.data.TaskStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.jsoup.Jsoup
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.coroutineContext
 
 internal const val LOGIN_URL = "https://passport2.chaoxing.com/login?fid=&newversion=true&refer=https%3A%2F%2Fi.chaoxing.com"
@@ -29,6 +37,7 @@ internal val COURSE_LIST_URL = ("https://mooc1.chaoxing.com/mooc-ans/course/phon
 internal val WORK_LIST_URL = "https://mooc1.chaoxing.com/work/task-list".toHttpUrl()
 
 internal class LoginRequired : IOException()
+internal class HomeworkSessionChanged : IOException()
 internal open class UnrecognizedPage : IOException()
 internal class UnrecognizedRedirect : UnrecognizedPage()
 
@@ -59,24 +68,33 @@ internal class ChaoxingApi(
             onRedirect: () -> Unit = {},
             onResponse: (WorkListResponse) -> Unit = {},
             onAnswerLink: (String) -> Unit = {},
+            stillCurrent: () -> Boolean = { true },
         ) = ChaoxingApi(
-            load = { loadChaoxingPage(it, userAgent, onRedirect, onResponse).body },
-            loadDetailPage = { loadChaoxingPage(it, userAgent, onRedirect, onResponse) },
+            load = { loadChaoxingPage(it, userAgent, stillCurrent, onRedirect, onResponse).body },
+            loadDetailPage = { loadChaoxingPage(it, userAgent, stillCurrent) },
             onAnswerLink = onAnswerLink,
         )
     }
 
-    data class Snapshot(val courses: Int, val tasks: List<HomeworkTask>, val syncedAtMillis: Long = 0)
+    data class Snapshot(
+        val courses: Int,
+        val tasks: List<HomeworkTask>,
+        val syncedAtMillis: Long = 0,
+        val unavailableDetails: Set<String> = emptySet(),
+    )
 
     data class Progress(val stage: SyncDiagnostic.Stage?, val index: Int = 0, val total: Int = 0) {
         fun displayText(): String = when (stage) {
             null -> "正在读取课程列表"
             SyncDiagnostic.Stage.WORK_LIST -> "正在读取第 $index/$total 门课"
-            SyncDiagnostic.Stage.WORK_DETAIL -> "正在读取第 $index/$total 项详情"
+            SyncDiagnostic.Stage.WORK_DETAIL -> "正在核对 $total 项详情"
         }
     }
 
-    suspend fun fetchCourses(): List<Course> = parseCourseList(load(COURSE_LIST_URL))
+    suspend fun fetchCourses(): List<Course> {
+        val html = load(COURSE_LIST_URL)
+        return withContext(Dispatchers.Default) { parseCourseList(html) }
+    }
 
     private fun workListUrl(course: Course, page: Int): HttpUrl {
         val builder = WORK_LIST_URL.newBuilder()
@@ -88,11 +106,8 @@ internal class ChaoxingApi(
     }
 
     internal suspend fun fetchWorkList(course: Course): List<HomeworkTask> {
-        listStructure = null
         val first = workListUrl(course, 1)
-        val html = load(first)
-        listStructure = HtmlParsers.listStructure(html)
-        val page = HtmlParsers.parseTaskListPage(html, course.courseId, course.classId, course.name, first.toString())
+        val page = loadWorkList(first, course)
         if (page.empty) return emptyList()
         // 第 1 页的 #totalPage 是唯一的完整根证据；缺失就不宣称读完了。
         if (page.totalPage < 1) throw UnrecognizedWorkList(SyncDiagnostic.Reason.Category.LIST_INCOMPLETE)
@@ -108,8 +123,7 @@ internal class ChaoxingApi(
         merge(page.tasks)
         for (number in 2..page.totalPage) {
             val url = workListUrl(course, number)
-            val body = load(url)
-            val next = HtmlParsers.parseTaskListPage(body, course.courseId, course.classId, course.name, url.toString())
+            val next = loadWorkList(url, course)
             if (next.empty || next.tasks.isEmpty()) throw UnrecognizedWorkList(SyncDiagnostic.Reason.Category.LIST_INCOMPLETE)
             if (next.totalPage > 0 && next.totalPage != page.totalPage) {
                 throw UnrecognizedWorkList(SyncDiagnostic.Reason.Category.LIST_INCOMPLETE)
@@ -120,6 +134,16 @@ internal class ChaoxingApi(
             if (tasks.size == before) throw UnrecognizedWorkList(SyncDiagnostic.Reason.Category.LIST_INCOMPLETE)
         }
         return tasks.values.toList()
+    }
+
+    private suspend fun loadWorkList(url: HttpUrl, course: Course): HtmlParsers.TaskListPage {
+        listStructure = null
+        val html = load(url)
+        return withContext(Dispatchers.Default) {
+            HtmlParsers.parseTaskListPage(html, course.courseId, course.classId, course.name, url.toString()) {
+                listStructure = it
+            }
+        }
     }
 
     suspend fun fetch(): Snapshot = fetch {}
@@ -135,49 +159,73 @@ internal class ChaoxingApi(
             val rows = readPart(SyncDiagnostic.Stage.WORK_LIST, index, courses.size) { fetchWorkList(course) }
             rows.filter { it.isTodo || it.status == TaskStatus.EXPIRED.name }.forEach { tasks.putIfAbsent(it.key, it) }
         }
-        val todo = tasks.values.filter(HomeworkTask::isTodo)
-        val details = todo.mapIndexed { index, task ->
-            coroutineContext.ensureActive()
+        val needsDetails = tasks.values.filter { it.isTodo }
+        val details = if (needsDetails.isEmpty()) emptyList() else {
             listStructure = null
-            onProgress(Progress(SyncDiagnostic.Stage.WORK_DETAIL, index + 1, todo.size))
-            // 单项作业详情读不出来时跳过它，而不是让整次同步作废：
-            // 详情彼此独立，一个页面读失败不应该让其余作业全部丢失。
-            // 代价：被跳过的那项可能停在列表页的“未知截止时间”，需要用户点开确认。
-            try {
-                readPart(SyncDiagnostic.Stage.WORK_DETAIL, index, todo.size) {
-                    val request = task.url.toHttpUrl()
-                    val loaded = loadDetailPage?.invoke(request) ?: LoadedPage(load(request), task.url)
-                    val html = loaded.body
-                    val redirectedDetail = verifiedDetailRedirect(task.url, loaded.finalUrl)
-                    onAnswerLink(if (redirectedDetail != null) "DETAIL_RESPONSE_PHONE_MATCH"
-                        else if (task.url == loaded.finalUrl) "DETAIL_RESPONSE_UNCHANGED" else "DETAIL_RESPONSE_REDIRECT_UNVERIFIED")
-                    val detailNow = nowMillis()
-                    val detail = HtmlParsers.parseWorkDetail(
-                        html, task.publishText, detailNow, task.remainingMillis,
-                    )
-                    val answer = WorkAnswerLink.extract(html, loaded.finalUrl)
-                    onAnswerLink("ANSWER_LINK_${answer.outcome.name}")
-                    task.copy(
-                        deadline = detail.deadline,
-                        deadlineText = detail.deadlineText.ifBlank { task.deadlineText },
-                        mobileDetailUrl = task.mobileDetailUrl ?: redirectedDetail,
-                        answerUrl = com.example.homeworkreminder.ui.HomeworkPage.verifiedPhoneAnswer(
-                            loaded.finalUrl.takeIf { it == (task.mobileDetailUrl ?: redirectedDetail) }, answer.url,
-                        ).orEmpty(),
-                    )
-                }
-            } catch (skipped: PartialSync) {
-                onAnswerLink("DETAIL_SKIPPED")
-                task
-            }
+            onProgress(Progress(SyncDiagnostic.Stage.WORK_DETAIL, total = needsDetails.size))
+            fetchDetails(needsDetails)
         }
+        val unavailableDetails = mutableSetOf<String>()
+        for ((index, task) in needsDetails.withIndex()) {
+            val detail = details[index]
+            if (detail == null) unavailableDetails += task.key else tasks[task.key] = detail
+        }
+        coroutineContext.ensureActive()
         val syncedAt = nowMillis()
         return Snapshot(
             courses.size,
-            (details + tasks.values.filterNot(HomeworkTask::isTodo))
-                .sortedWith(compareBy({ it.deadline.takeIf { at -> at > 0 } ?: Long.MAX_VALUE }, { it.title })),
+            tasks.values.sortedWith(compareBy({ it.deadline.takeIf { at -> at > 0 } ?: Long.MAX_VALUE }, { it.title })),
             syncedAtMillis = syncedAt,
+            unavailableDetails = unavailableDetails,
         )
+    }
+
+    private suspend fun fetchDetails(tasks: List<HomeworkTask>): List<HomeworkTask?> = coroutineScope {
+        val next = AtomicInteger()
+        val details = arrayOfNulls<HomeworkTask>(tasks.size)
+        // 课程列表和分页保持串行。详情独立，每个工作协程读完一项才领取下一项。
+        List(minOf(2, tasks.size)) {
+            async {
+                while (true) {
+                    ensureActive()
+                    val index = next.getAndIncrement()
+                    if (index >= tasks.size) break
+                    try {
+                        details[index] = readPart(SyncDiagnostic.Stage.WORK_DETAIL, index, tasks.size) {
+                            fetchDetail(tasks[index])
+                        }
+                    } catch (failure: PartialSync) {
+                        if (failure.diagnostic.reason == SyncDiagnostic.Reason.HttpStatus(429)) throw failure
+                        onAnswerLink("DETAIL_SKIPPED")
+                    }
+                }
+            }
+        }.awaitAll()
+        details.toList()
+    }
+
+    private suspend fun fetchDetail(task: HomeworkTask): HomeworkTask {
+        val source = task.mobileDetailUrl ?: task.url
+        val request = source.toHttpUrl()
+        val loaded = loadDetailPage?.invoke(request) ?: LoadedPage(load(request), source)
+        return withContext(Dispatchers.Default) {
+            val html = loaded.body
+            val redirectedDetail = verifiedDetailRedirect(source, loaded.finalUrl)
+            onAnswerLink(if (redirectedDetail != null) "DETAIL_RESPONSE_PHONE_MATCH"
+                else if (source == loaded.finalUrl) "DETAIL_RESPONSE_UNCHANGED" else "DETAIL_RESPONSE_REDIRECT_UNVERIFIED")
+            val detail = HtmlParsers.parseWorkDetail(html, task.publishText, nowMillis(), task.remainingMillis)
+            val mobileDetail = task.mobileDetailUrl ?: redirectedDetail
+            val answer = WorkAnswerLink.extract(html, loaded.finalUrl)
+            onAnswerLink("ANSWER_LINK_${answer.outcome.name}")
+            task.copy(
+                deadline = if (detail.deadline > 0 || detail.deadlineText == "不限") detail.deadline else task.deadline,
+                deadlineText = detail.deadlineText.ifBlank { task.deadlineText },
+                mobileDetailUrl = mobileDetail,
+                answerUrl = com.example.homeworkreminder.ui.HomeworkPage.verifiedPhoneAnswer(
+                    loaded.finalUrl.takeIf { it == mobileDetail }, answer.url,
+                ).orEmpty(),
+            )
+        }
     }
 
     private suspend inline fun <T> readPart(
@@ -188,6 +236,8 @@ internal class ChaoxingApi(
     ): T = try {
         read()
     } catch (error: LoginRequired) {
+        throw error
+    } catch (error: HomeworkSessionChanged) {
         throw error
     } catch (error: IOException) {
         coroutineContext.ensureActive()
@@ -221,12 +271,15 @@ private val http = OkHttpClient.Builder()
 private suspend fun loadChaoxingPage(
     url: HttpUrl,
     userAgent: String,
-    onRedirect: () -> Unit,
-    onResponse: (WorkListResponse) -> Unit,
-): LoadedPage = runInterruptible(Dispatchers.IO) {
+    stillCurrent: () -> Boolean,
+    onRedirect: () -> Unit = {},
+    onResponse: (WorkListResponse) -> Unit = {},
+): LoadedPage = withContext(Dispatchers.IO) {
     var target = url
     val cookies = CookieManager.getInstance()
     repeat(5) {
+        coroutineContext.ensureActive()
+        if (!stillCurrent()) throw HomeworkSessionChanged()
         if (target.host == "passport2.chaoxing.com" || target.host == "passport2-api.chaoxing.com") throw LoginRequired()
         if (!target.isHttps || target.port != 443 || target.host !in MOOC_HOSTS ||
             target.username.isNotEmpty() || target.password.isNotEmpty()
@@ -235,29 +288,64 @@ private suspend fun loadChaoxingPage(
             .header("User-Agent", userAgent)
             .header("Referer", if (target.encodedPath == COURSE_URL.encodedPath) "https://i.chaoxing.com/" else "https://mooc1.chaoxing.com/")
         cookies.getCookie(target.toString())?.takeIf(String::isNotBlank)?.let { request.header("Cookie", it) }
-        http.newCall(request.build()).execute().use { response ->
-            val content = response.body?.contentType()
-            val media = when {
-                content == null -> WorkListResponse.Media.UNSPECIFIED
-                content.type == "text" && content.subtype == "html" ||
-                    content.type == "application" && content.subtype == "xhtml+xml" -> WorkListResponse.Media.HTML
-                content.type == "application" && (content.subtype == "json" || content.subtype.endsWith("+json")) -> WorkListResponse.Media.JSON
-                else -> WorkListResponse.Media.OTHER
+        if (!stillCurrent()) throw HomeworkSessionChanged()
+        val response = http.newCall(request.build()).awaitPage()
+        if (!stillCurrent()) throw HomeworkSessionChanged()
+        onResponse(response.metadata)
+        if (response.metadata.status == 401) throw LoginRequired()
+        if (response.redirected) {
+            onRedirect()
+            target = response.location?.let(target::resolve) ?: throw UnrecognizedRedirect()
+        } else {
+            if (response.metadata.status !in 200..299) throw HttpStatusFailure(response.metadata.status)
+            val body = response.body ?: throw UnrecognizedPage()
+            if (body.contains("id=\"loginForm\"") || body.contains("id=\"pwd\"") && body.contains("passport2.chaoxing.com")) {
+                throw LoginRequired()
             }
-            onResponse(WorkListResponse(response.code, media))
-            if (response.code == 401) throw LoginRequired()
-            if (response.isRedirect) {
-                onRedirect()
-                target = response.header("Location")?.let(target::resolve) ?: throw UnrecognizedRedirect()
-            } else {
-                if (!response.isSuccessful) throw HttpStatusFailure(response.code)
-                val body = response.body?.string() ?: throw UnrecognizedPage()
-                if (body.contains("id=\"loginForm\"") || body.contains("id=\"pwd\"") && body.contains("passport2.chaoxing.com")) {
-                    throw LoginRequired()
-                }
-                return@runInterruptible LoadedPage(body, response.request.url.toString())
-            }
+            return@withContext LoadedPage(body, target.toString())
         }
     }
     throw UnrecognizedRedirect()
+}
+
+private data class PageResponse(
+    val metadata: WorkListResponse,
+    val redirected: Boolean,
+    val location: String?,
+    val body: String?,
+)
+
+private suspend fun Call.awaitPage(): PageResponse = suspendCancellableCoroutine { continuation ->
+    continuation.invokeOnCancellation { cancel() }
+    enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+            continuation.resumeWith(Result.failure(e))
+        }
+
+        override fun onResponse(call: Call, response: Response) {
+            val page = try {
+                response.use {
+                    if (!continuation.isActive) return
+                    it.readPage()
+                }
+            } catch (error: IOException) {
+                continuation.resumeWith(Result.failure(error))
+                return
+            }
+            continuation.resumeWith(Result.success(page))
+        }
+    })
+}
+
+private fun Response.readPage(): PageResponse {
+    val content = body?.contentType()
+    val media = when {
+        content == null -> WorkListResponse.Media.UNSPECIFIED
+        content.type == "text" && content.subtype == "html" ||
+            content.type == "application" && content.subtype == "xhtml+xml" -> WorkListResponse.Media.HTML
+        content.type == "application" && (content.subtype == "json" || content.subtype.endsWith("+json")) -> WorkListResponse.Media.JSON
+        else -> WorkListResponse.Media.OTHER
+    }
+    return PageResponse(WorkListResponse(code, media), isRedirect, header("Location"),
+        if (isSuccessful) body?.string() else null)
 }

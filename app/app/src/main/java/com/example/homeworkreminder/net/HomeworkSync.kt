@@ -9,8 +9,10 @@ import com.example.homeworkreminder.ui.homeworkSectionOf
 import com.example.homeworkreminder.ui.HomeworkPage
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
 import java.io.IOException
 import kotlin.coroutines.coroutineContext
+import kotlin.math.abs
 
 internal class HomeworkSync(
     private val load: () -> HomeworkCache?,
@@ -18,10 +20,12 @@ internal class HomeworkSync(
     private val removeMarks: (String, Set<String>) -> Boolean = { _, _ -> true },
     private val save: suspend (HomeworkCache, () -> Boolean) -> Boolean,
 ) {
+    private val refreshLock = Mutex()
+
     sealed interface Result {
         class Success(val cache: HomeworkCache, val details: HomeworkDetails) : Result
         data class Partial(val diagnostic: SyncDiagnostic) : Result
-        enum class Failure : Result { LOGIN_EXPIRED, SESSION_CHANGED, ACCESS_RESTRICTED, UNRECOGNIZED, NETWORK, STORAGE }
+        enum class Failure : Result { ALREADY_RUNNING, LOGIN_EXPIRED, SESSION_CHANGED, ACCESS_RESTRICTED, UNRECOGNIZED, NETWORK, STORAGE }
     }
 
     // With no WebView session (for example after an offline cold start), show the last local list.
@@ -64,11 +68,28 @@ internal class HomeworkSync(
         stillCurrent: () -> Boolean,
         fetch: suspend () -> ChaoxingApi.Snapshot,
     ): Result {
+        coroutineContext.ensureActive()
+        if (!refreshLock.tryLock()) return Result.Failure.ALREADY_RUNNING
+        try {
+            return refreshOnce(account, stillCurrent, fetch)
+        } finally {
+            refreshLock.unlock()
+        }
+    }
+
+    private suspend fun refreshOnce(
+        account: String,
+        stillCurrent: () -> Boolean,
+        fetch: suspend () -> ChaoxingApi.Snapshot,
+    ): Result {
         val context = coroutineContext
         context.ensureActive()
         if (!stillCurrent()) return Result.Failure.SESSION_CHANGED
         val snapshot = try {
             fetch()
+        } catch (_: HomeworkSessionChanged) {
+            context.ensureActive()
+            return Result.Failure.SESSION_CHANGED
         } catch (_: LoginRequired) {
             context.ensureActive()
             return if (stillCurrent()) Result.Failure.LOGIN_EXPIRED else Result.Failure.SESSION_CHANGED
@@ -93,27 +114,43 @@ internal class HomeworkSync(
         if (!stillCurrent()) return Result.Failure.SESSION_CHANGED
         val previous = load()?.takeIf { it.matches(account) }
         val previousById = previous?.tasks.orEmpty().associateBy { it.reminderId }
-        val fresh = HomeworkCache.from(account, snapshot).let { cache ->
-            cache.copy(tasks = cache.tasks.map { entry ->
-                if (entry.status != "EXPIRED") entry else {
-                    val old = previousById[entry.reminderId]?.takeIf {
-                        it.status == "TODO" || it.status == EXPIRED_UNSUBMITTED }
-                    entry.copy(status = EXPIRED_UNSUBMITTED,
-                        deadline = entry.deadline.takeIf { it > 0 } ?: old?.deadline ?: 0)
+        val unavailableDetails = snapshot.unavailableDetails.mapTo(mutableSetOf()) { HomeworkCache.reminderKey(account, it) }
+        val cache = HomeworkCache.from(account, snapshot)
+        val now = cache.syncedAtMillis ?: System.currentTimeMillis()
+        val fresh = cache.copy(tasks = cache.tasks.map { entry ->
+            val old = previousById[entry.reminderId]
+            when {
+                entry.status == "EXPIRED" -> entry.copy(status = EXPIRED_UNSUBMITTED,
+                    deadline = entry.deadline.takeIf { it > 0 }
+                        ?: old?.takeIf { it.status == "TODO" || it.status == EXPIRED_UNSUBMITTED }?.deadline ?: 0)
+                entry.reminderId in unavailableDetails && old?.status == "TODO" -> {
+                    val remaining = entry.remainingMillis
+                    val oldDeadline = old.deadline.takeIf { deadline ->
+                        entry.deadline <= 0 && deadline > 0 && (remaining <= 0 ||
+                            (deadline > now && abs(deadline - now - remaining) <
+                                HtmlParsers.remainingPrecisionMillis(entry.deadlineText)))
+                    }
+                    entry.copy(
+                        deadline = oldDeadline ?: entry.deadline,
+                        deadlineText = if (oldDeadline != null) old.deadlineText else entry.deadlineText,
+                        courseId = entry.courseId ?: old.courseId,
+                        classId = entry.classId ?: old.classId,
+                        workId = entry.workId ?: old.workId,
+                    )
                 }
-            })
-        }
-        val now = fresh.syncedAtMillis ?: System.currentTimeMillis()
+                else -> entry
+            }
+        })
         val submitted = marks?.invoke(account).orEmpty()
         val updated = mergeMarks(fresh, submitted, now, previous = previous)
         val saved = save(updated) { context.isActive && stillCurrent() }
-        if (saved && stillCurrent()) {
-            val stale = submitted.filter { it.outOfRetention(now) }.mapTo(mutableSetOf()) { it.reminderId }
-            if (stale.isNotEmpty() && !removeMarks(account, stale)) return Result.Failure.STORAGE
-        }
         context.ensureActive()
         if (!stillCurrent()) return Result.Failure.SESSION_CHANGED
-        return if (saved) Result.Success(updated, HomeworkDetails.from(account, updated, snapshot, submitted)) else Result.Failure.STORAGE
+        if (!saved) return Result.Failure.STORAGE
+        // 过期标记已从本次结果过滤，清理失败可随下次同步重试。
+        val stale = submitted.filter { it.outOfRetention(now) }.mapTo(mutableSetOf()) { it.reminderId }
+        if (stale.isNotEmpty()) removeMarks(account, stale)
+        return Result.Success(updated, HomeworkDetails.from(account, updated, snapshot, submitted))
     }
 }
 

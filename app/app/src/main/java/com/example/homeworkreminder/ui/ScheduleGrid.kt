@@ -1,6 +1,5 @@
 package com.example.homeworkreminder.ui
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
@@ -23,7 +22,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -36,7 +34,6 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.homeworkreminder.R
 import com.example.homeworkreminder.schedule.ScheduleRecord
 import com.example.homeworkreminder.schedule.ScheduleReview
 import com.example.homeworkreminder.schedule.SchoolPeriods
@@ -59,66 +56,43 @@ internal fun currentGridPeriod(review: ScheduleReview, week: Int, now: LocalDate
     return (1..SchoolPeriods.count).firstOrNull { time >= SchoolPeriods.start(it) && time < SchoolPeriods.end(it) }
 }
 
+internal data class ScheduleEmptyContent(val title: String, val description: String, val importLabel: String)
+
+internal val scheduleEmptyContent = ScheduleEmptyContent(
+    title = "还没有课表",
+    description = "导入教务 Excel（.xls）、本应用导出的 Excel（.xlsx）或项目课表（.json）。",
+    importLabel = "导入课表",
+)
+
+@Composable
+internal fun ScheduleEmpty(modifier: Modifier, canImport: Boolean, error: String?, onImport: () -> Unit) {
+    Column(
+        modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(scheduleEmptyContent.title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+        Text(
+            scheduleEmptyContent.description,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        OutlinedButton(onClick = onImport, enabled = canImport, modifier = Modifier.heightIn(min = 48.dp)) {
+            Text(scheduleEmptyContent.importLabel)
+        }
+        if (error != null) Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+    }
+}
+
 @Composable
 internal fun ScheduleGrid(
-    review: ScheduleReview?, active: List<ScheduleRecord>, week: Int, now: LocalDateTime,
+    review: ScheduleReview, active: List<ScheduleRecord>, week: Int, now: LocalDateTime,
     modifier: Modifier,
     onCellEdit: ((Int, Int) -> Unit)? = null,
     cellEdits: List<WeeklyCellEdit> = emptyList(),
     textScale: Float = 1f,
-    onImport: (() -> Unit)? = null,
-    controls: @Composable () -> Unit,
 ) {
-    if (review == null) {
-        // 没有任何课表时这里就是整个页面：图形在上，一句结论，再给下一步怎么做。
-        Column(
-            modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            controls()
-            Spacer(Modifier.height(40.dp))
-            Image(
-                painter = painterResource(R.drawable.ic_empty_schedule),
-                contentDescription = null,
-                modifier = Modifier.width(120.dp),
-            )
-            Spacer(Modifier.height(16.dp))
-            Text(
-                "页面正在修复中，请稍后重试",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(18.dp))
-            Text(
-                "403 Forbidden",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center,
-            )
-            Text(
-                "nginx",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-            if (onImport != null) {
-                Spacer(Modifier.height(28.dp))
-                OutlinedButton(onClick = onImport, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("导入课表")
-                }
-                Spacer(Modifier.height(4.dp))
-            }
-            Spacer(Modifier.height(12.dp))
-            Text(
-                "支持教务导出的 Excel（.xls）或本应用导出的 JSON。导入后可以校准本学期开学日期。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-        }
-        return
-    }
     val colors = MaterialTheme.colorScheme
     val density = LocalDensity.current
     val scale = density.fontScale
@@ -324,7 +298,6 @@ internal fun ScheduleGrid(
                         }
                     }
                 }
-                controls()
             }
         }
     }

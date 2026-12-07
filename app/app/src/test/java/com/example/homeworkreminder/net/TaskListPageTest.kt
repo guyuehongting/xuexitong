@@ -125,9 +125,16 @@ class TaskListPageTest {
         }
         assertEquals(SyncDiagnostic.Reason.Category.LIST_CONTINUATION, next.reason)
 
-        assertTrue(HtmlParsers.listStructure(page(row(1, "未交"), totalPage = 2)).continuation)
-        assertFalse(HtmlParsers.listStructure(page(row(1, "未交"))).continuation)
-        assertTrue(HtmlParsers.listStructure(page(row(1, "未交"))).goTask)
+        val structures = mutableListOf<SyncDiagnostic.ListStructure>()
+        for (total in 1..2) {
+            HtmlParsers.parseTaskListPage(page(row(1, "未交"), totalPage = total), "20", "10", "合成课程", base) {
+                structures += it
+            }
+        }
+        assertEquals(listOf(
+            SyncDiagnostic.ListStructure(goTask = true, rows = 1, continuation = false),
+            SyncDiagnostic.ListStructure(goTask = true, rows = 1, continuation = true),
+        ), structures)
 
         // 续页片段没有 #totalPage：解析器不臆造总页数，由调用方核对。
         val continuation = parse("<html><body><ul class=\"nav\">${row(2, "未交")}</ul></body></html>")

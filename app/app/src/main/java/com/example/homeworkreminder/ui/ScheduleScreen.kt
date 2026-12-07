@@ -26,6 +26,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -161,7 +162,7 @@ fun ScheduleScreen(
     var operation by remember { mutableStateOf<String?>("正在读取本地课表…") }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     var exported by rememberSaveable { mutableStateOf<String?>(null) }
-    val selected = sources.firstOrNull { it.id == selectedId } ?: sources.firstOrNull()
+    val selected = selectedScheduleSource(sources, selectedId)
     val review = selected?.review
     val selectedWeek = review?.let { if (week in 1..it.totalWeeks) week else it.currentWeek() } ?: 1
     var edits by remember(selected, selectedWeek) { mutableStateOf<List<WeeklyCellEdit>>(emptyList()) }
@@ -184,7 +185,6 @@ fun ScheduleScreen(
     var more by rememberSaveable { mutableStateOf(false) }
     var tutorial by remember { mutableStateOf(false) }
     var calibration by remember { mutableStateOf<ScheduleSource?>(null) }
-    var manualImport by remember { mutableStateOf(false) }
     var periodTimes by remember { mutableStateOf(false) }
     var calibrationError by remember { mutableStateOf<String?>(null) }
     var calibrating by remember { mutableStateOf(false) }
@@ -206,7 +206,6 @@ fun ScheduleScreen(
     }
 
     fun openCduPortal() = openSchedulePortal(context)
-
 
     fun choose(source: ScheduleSource) {
         if (operation != null) return
@@ -332,17 +331,13 @@ fun ScheduleScreen(
         loadingSources = true
         operation = "正在读取本地课表…"
         try {
-            sources = repo.sources()
-            val remembered = repo.rememberedSourceId()
-            val restored = sources.firstOrNull { it.id == remembered }
-                ?: sources.firstOrNull { it.imported }
-                ?: sources.firstOrNull()
+            val (loaded, restored) = repo.loadSources()
+            sources = loaded
             if (selectedId != restored?.id) week = 0
             selectedId = restored?.id ?: "built-in"
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            // 没有内置课表又没有本地导入时也会走到这里，不是出错；主区域会提示怎么导入。
             error = "本地课表读取失败，可在「更多」里重新导入。"
         } finally {
             loadingSources = false
@@ -356,10 +351,15 @@ fun ScheduleScreen(
             error = null
             exported = null
             try {
-                val imported = repo.readManualImport(uri)
-                manualImport = true
-                calibrationError = null
-                calibration = imported
+                val imported = repo.importDocument(uri)
+                sources = sources.filterNot { it.id == imported.id } + imported
+                selectedId = imported.id
+                week = imported.review.currentWeek()
+                more = false
+                if (imported.review.termStart == null) {
+                    calibrationError = null
+                    calibration = imported
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ScheduleImportError) {
@@ -434,51 +434,31 @@ fun ScheduleScreen(
                 onCellEdit = { day, period -> if (!editSaving) cellTarget = day to period },
                 cellEdits = shownEdits,
                 textScale = textScale,
-                controls = {},
             )
         }
     } else {
         Column(modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 TypewriterTitle("本周课表", Modifier.weight(1f))
                 if (review != null) TextButton(onClick = ::startEdit, enabled = !busy && editsReady) {
                     Text(if (edits.isNotEmpty()) "继续编辑" else "编辑")
                 }
                 TextButton(onClick = { more = true }) { Text("更多") }
             }
-            if (review != null) WeekNavigation(review, selectedWeek, today, busy) {
-                week = it
-                exported = null
-            }
-            val animateWeek = motionAllowed
-            val weekShift = with(LocalDensity.current) { 24.dp.roundToPx() }
-            AnimatedContent(
-                targetState = selectedWeek,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                transitionSpec = {
-                    if (!animateWeek) {
-                        EnterTransition.None togetherWith ExitTransition.None
-                    } else {
-                        // 往后翻：新的一周从右 24dp 处淡入、旧的往左退；往前翻方向相反。
-                        val sign = if (targetState > initialState) 1 else -1
-                        (slideInHorizontally(appSpring()) { sign * weekShift } + fadeIn(tween(150))) togetherWith
-                            (slideOutHorizontally(appSpring()) { -sign * weekShift } + fadeOut(tween(120)))
-                    }
-                },
-                label = "week",
-            ) { shownWeek ->
-                // 两层同时在场时各算各的，否则退场那层会拿新旧周的课配上旧周的日期。
-                val layerRecords = remember(review, shownWeek, shownEdits) {
-                    review.recordsWithEdits(shownWeek, shownEdits)
+            when {
+                loadingSources -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
                 }
-                ScheduleGrid(
-                    review, layerRecords, shownWeek, now, Modifier.fillMaxSize(),
-                    onCellEdit = null,
-                    cellEdits = edits,
-                    textScale = textScale,
-                    onImport = if (review == null) {{ open.launch(arrayOf("*/*")) }} else null,
-                    controls = {},
-                )
+                review == null -> ScheduleEmpty(Modifier.weight(1f).fillMaxWidth(), canImport = !busy, error = error) {
+                    open.launch(arrayOf("*/*"))
+                }
+                else -> key(selected.id) {
+                    WeekNavigation(review, selectedWeek, today, busy) {
+                        week = it
+                        exported = null
+                    }
+                    BrowsingScheduleGrid(review, selectedWeek, now, edits, textScale, Modifier.weight(1f).fillMaxWidth())
+                }
             }
         }
         if (more) ModalBottomSheet(
@@ -535,7 +515,6 @@ fun ScheduleScreen(
                         onTutorial = { tutorial = true },
                         onCalibrate = {
                             more = false
-                            manualImport = false
                             calibrationError = null
                             calibration = selected
                         },
@@ -612,11 +591,39 @@ fun ScheduleScreen(
             saving = calibrating,
             today = today,
             onDismiss = { if (!calibrating) calibration = null },
-            importing = manualImport,
             error = calibrationError,
             onConfirm = { weekNumber, dayOfWeek -> applyCalibration(source, today, weekNumber, dayOfWeek) },
         )
     }
 
     if (tutorial) ScheduleTutorialDialog { tutorial = false }
+}
+
+private data class DisplayedScheduleWeek(val number: Int, val edits: List<WeeklyCellEdit>)
+
+@Composable
+private fun BrowsingScheduleGrid(
+    review: ScheduleReview, week: Int, now: LocalDateTime, edits: List<WeeklyCellEdit>, textScale: Float, modifier: Modifier,
+) {
+    val animateWeek = motionAllowed
+    val weekShift = with(LocalDensity.current) { 24.dp.roundToPx() }
+    AnimatedContent(
+        targetState = DisplayedScheduleWeek(week, edits),
+        contentKey = { it.number },
+        modifier = modifier,
+        transitionSpec = {
+            if (!animateWeek) {
+                EnterTransition.None togetherWith ExitTransition.None
+            } else {
+                // 往后翻：新的一周从右 24dp 处淡入、旧的往左退；往前翻方向相反。
+                val sign = if (targetState.number > initialState.number) 1 else -1
+                (slideInHorizontally(appSpring()) { sign * weekShift } + fadeIn(tween(150))) togetherWith
+                    (slideOutHorizontally(appSpring()) { -sign * weekShift } + fadeOut(tween(120)))
+            }
+        },
+        label = "week",
+    ) { shownWeek ->
+        val layerRecords = remember(review, shownWeek) { review.recordsWithEdits(shownWeek.number, shownWeek.edits) }
+        ScheduleGrid(review, layerRecords, shownWeek.number, now, Modifier.fillMaxSize(), cellEdits = shownWeek.edits, textScale = textScale)
+    }
 }

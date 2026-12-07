@@ -123,4 +123,35 @@ class ReminderCoordinatorTest {
         coordinator().update { it }
         assertEquals(listOf(60), queued.values.map { it.key.offsetMinutes })
     }
+
+    @Test fun savedCustomOffsetsReconcileWithOtherTiersWhenSettingsOrDeadlineChange() = runBlocking {
+        val minutes = requireNotNull(parseOffsetMinutes("37", ReminderOffsetUnit.MINUTES))
+        val hours = requireNotNull(parseOffsetMinutes("1.5", ReminderOffsetUnit.HOURS))
+        coordinator().update { it }
+        val defaults = queued.values.associateBy { it.key.offsetMinutes }
+
+        coordinator().update { it.copy(settings = it.settings.copy(offsets = listOf(60, minutes, hours))) }
+        assertEquals(listOf(60, 37, 90), state.settings.offsets)
+        assertEquals(
+            mapOf(
+                60 to entry.deadline - 60 * MINUTE_MS,
+                37 to entry.deadline - 37 * MINUTE_MS,
+                90 to entry.deadline - 90 * MINUTE_MS,
+            ),
+            queued.values.associate { it.key.offsetMinutes to it.triggerAt },
+        )
+        assertTrue(queued.containsKey(defaults.getValue(60).workName))
+        assertFalse(queued.containsKey(defaults.getValue(720).workName))
+
+        val previous = queued.values.toList()
+        val synced = entry.copy(deadline = now + 75 * MINUTE_MS)
+        cache = HomeworkCache(ownerA, 2, listOf(synced))
+        coordinator().update { it.copy(accountMarker = localOwner) }
+        assertEquals(listOf(60, 37, 90), state.settings.offsets)
+        assertTrue(previous.none { queued.containsKey(it.workName) })
+        assertEquals(
+            mapOf(60 to now + 15 * MINUTE_MS, 37 to now + 38 * MINUTE_MS),
+            queued.values.associate { it.key.offsetMinutes to it.triggerAt },
+        )
+    }
 }

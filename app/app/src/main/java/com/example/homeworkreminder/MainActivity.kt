@@ -35,14 +35,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.lifecycleScope
 import com.example.homeworkreminder.data.HomeworkCache
+import com.example.homeworkreminder.data.TestMode
 import com.example.homeworkreminder.data.SubmittedMark
 import com.example.homeworkreminder.data.SubmittedMarks
 import com.example.homeworkreminder.ui.SubmitSuccessSignal
@@ -121,10 +125,11 @@ class MainActivity : ComponentActivity() {
             account = currentAccount()
             signedIn = account != null
             loginExpired = false
-            details = null
             detailRequest = null
             detailRequestAccount = null
-            snapshot = account?.let(homeworkSync::restore)
+            val restored = account?.let(homeworkSync::restoreWithDetails)
+            snapshot = restored?.first
+            details = restored?.second
             showingCache = snapshot != null
             cacheAccountUnconfirmed = false
             syncDiagnostic = null
@@ -159,20 +164,12 @@ class MainActivity : ComponentActivity() {
         }
         showingCache = snapshot != null
         cacheAccountUnconfirmed = account == null && snapshot != null
-        if (shouldAutoSyncOnLaunch(
-                enabled = autoSyncOnLaunch,
-                signedIn = signedIn,
-                loginExpired = loginExpired || (account != null && account == expiredLaunchAccount),
-                syncing = syncing,
-                accountBusy = clearingReminderAccount,
-                scheduleEditing = scheduleEditing,
-                alreadySynced = autoSyncedOnLaunch,
-            )) {
-            autoSyncedOnLaunch = true
-            syncHomework()
-        }
         setContent {
             HomeworkTheme(motionEnabled = motionEnabled) {
+                LaunchedEffect(Unit) {
+                    withFrameNanos { }
+                    autoSyncHomeworkOnLaunch()
+                }
                 InAppReminderHost()
                 Surface(Modifier.fillMaxSize()) {
                     AppRoot(reminderTarget, scheduleEditing, { scheduleEditing = it }, dot = { openList ->
@@ -203,20 +200,24 @@ class MainActivity : ComponentActivity() {
                     }, schedule = { modifier, onImmersive ->
                         ScheduleScreen(loginExpired, ::login, modifier, onEditingChange = onImmersive)
                     }) { modifier ->
-                        HomeworkScreen(
-                            snapshot, showingCache, signedIn, syncing, error, ::login, ::syncHomework, modifier,
-                            detailIds = details?.targetsFor(snapshot)?.keys.orEmpty(),
-                            onOpenDetail = ::openHomeworkDetail,
-                            detailPendingId = detailRequest,
-                            syncProgress = syncProgress,
-                            onCancel = { if (!savingHomework) syncJob?.cancel() },
-                            saving = savingHomework,
-                            loginExpired = loginExpired,
-                            diagnostic = syncDiagnostic,
-                            cacheAccountUnconfirmed = cacheAccountUnconfirmed,
-                            reminderTarget = reminderTarget,
-                            onReminderTargetShown = { reminderTarget = null },
-                        )
+                        val owner = account
+                        val ownerMarker = remember(owner) { owner?.let { HomeworkCache.ownerKey(it) } }
+                        key(ownerMarker ?: "offline") {
+                            HomeworkScreen(
+                                snapshot, showingCache, signedIn, syncing, error, ::login, ::syncHomework, modifier,
+                                detailIds = details?.targetsFor(snapshot)?.keys.orEmpty(),
+                                onOpenDetail = ::openHomeworkDetail,
+                                detailPendingId = detailRequest,
+                                syncProgress = syncProgress,
+                                onCancel = { if (!savingHomework) syncJob?.cancel() },
+                                saving = savingHomework,
+                                loginExpired = loginExpired,
+                                diagnostic = syncDiagnostic,
+                                cacheAccountUnconfirmed = cacheAccountUnconfirmed,
+                                reminderTarget = reminderTarget,
+                                onReminderTargetShown = { reminderTarget = null },
+                            )
+                        }
                     }
                 }
             }
@@ -226,8 +227,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         val live = currentAccount()
-        if (!syncing && !clearingReminderAccount && live != account) {
+        if (!clearingReminderAccount && live != account) {
             adoptAccount(live)
+            syncJob?.cancel()
             error = null
             syncDiagnostic = null
         }
@@ -267,16 +269,19 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun InAppReminderHost() {
         val cache = snapshot
-        val owner = account
-        fun eligible() = resumed && signedIn && !loginExpired && !syncing && !scheduleEditing &&
-            !clearingReminderAccount && !suppressInApp && reminderTarget == null
+        val demo = TestMode.isDemoHomework(cache)
+        val owner = account ?: if (demo) cache?.ownerMarker else null
+        fun eligible() = resumed && (signedIn || (demo && owner != null)) && !loginExpired && !syncing &&
+            !scheduleEditing && !clearingReminderAccount && !suppressInApp && reminderTarget == null
         val ready = eligible()
         LaunchedEffect(cache, owner, ready) {
             if (!ready || inAppShown || cache == null || owner == null) return@LaunchedEffect
-            fun current() = eligible() && snapshot === cache && account == owner && currentAccount() == owner
+            fun current() = eligible() && snapshot === cache &&
+                (if (signedIn) account == owner && currentAccount() == owner else true)
             if (!current()) return@LaunchedEffect
             try {
-                val batch = reminders.claimInApp(cache, HomeworkCache.ownerKey(owner), ::current)
+                val claimKey = if (signedIn) HomeworkCache.ownerKey(owner) else owner
+                val batch = reminders.claimInApp(cache, claimKey, ::current)
                 if (batch.isNotEmpty() && current()) {
                     inAppShown = true
                     inAppBatch = batch
@@ -291,9 +296,11 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun HomeworkDotHost(openList: () -> Unit) {
         val prefs = Prefs.get(this)
-        val owner = account
         val cache = snapshot
-        val ready = homeworkDotEnabled && resumed && signedIn && !loginExpired && !clearingReminderAccount
+        val demo = TestMode.isDemoHomework(cache)
+        val owner = account ?: if (demo) cache?.ownerMarker else null
+        val ready = homeworkDotEnabled && resumed && (signedIn || (demo && owner != null)) &&
+            !loginExpired && !clearingReminderAccount
         val revision = homeworkDotRevision
         var now by androidx.compose.runtime.remember { mutableStateOf(System.currentTimeMillis()) }
         LaunchedEffect(ready, cache) {
@@ -314,8 +321,8 @@ class MainActivity : ComponentActivity() {
         val batch = androidx.compose.runtime.remember(ready, owner, cache, now, revision) { select(now) }
         HomeworkDotOverlay(batch, Modifier.fillMaxSize()) {
             if (owner == null || cache == null) return@HomeworkDotOverlay
-            fun current() = signedIn && !loginExpired && homeworkDotEnabled && !clearingReminderAccount &&
-                snapshot === cache && account == owner && currentAccount() == owner
+            fun current() = ready && !loginExpired && homeworkDotEnabled && !clearingReminderAccount &&
+                snapshot === cache && (if (signedIn) account == owner && currentAccount() == owner else true)
             if (!resumed || !current()) return@HomeworkDotOverlay
             val clickTime = System.currentTimeMillis()
             val clicked = select(clickTime)
@@ -557,9 +564,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun autoSyncHomeworkOnLaunch() {
+        if (shouldAutoSyncOnLaunch(
+                enabled = autoSyncOnLaunch,
+                signedIn = signedIn,
+                loginExpired = loginExpired || (account != null && account == expiredLaunchAccount),
+                syncing = syncing,
+                accountBusy = clearingReminderAccount,
+                scheduleEditing = scheduleEditing,
+                alreadySynced = autoSyncedOnLaunch,
+            )) {
+            syncHomework()
+        }
+    }
+
     private fun syncHomework() {
         if (!signedIn || syncing || clearingReminderAccount) return
         val activeAccount = account ?: return
+        autoSyncedOnLaunch = true
         syncing = true
         syncProgress = "正在读取课程列表"
         syncDiagnostic = null
@@ -568,11 +590,12 @@ class MainActivity : ComponentActivity() {
             try {
                 var redirected = false
                 var response: WorkListResponse? = null
-                val api = ChaoxingApi.forAndroid(WebSettings.getDefaultUserAgent(this@MainActivity),
-                    { redirected = true }, { response = it }, onAnswerLink = NavDiag::event)
-                val result = homeworkSync.refresh(activeAccount, {
+                val stillCurrent = {
                     account == activeAccount && currentAccount() == activeAccount
-                }) { api.fetch { progress ->
+                }
+                val api = ChaoxingApi.forAndroid(WebSettings.getDefaultUserAgent(this@MainActivity),
+                    { redirected = true }, { response = it }, onAnswerLink = NavDiag::event, stillCurrent = stillCurrent)
+                val result = homeworkSync.refresh(activeAccount, stillCurrent) { api.fetch { progress ->
                     response = null
                     redirected = false
                     syncProgress = progress.displayText()
@@ -582,9 +605,9 @@ class MainActivity : ComponentActivity() {
                     syncDiagnostic = buildString {
                         if (result is HomeworkSync.Result.Partial) appendLine(result.diagnostic.displayText())
                         response?.let { appendLine("HTTP ${it.status} · 媒体类型：${it.media.label}") }
-                        append("HTTP 跳转：${if (redirected) "有" else "未观察到"}")
-                        api.listStructure?.let { appendLine(); append("goTask：${it.goTask} · 结构行：${it.rows} · 续页标志：${it.continuation}") }
-                    }
+                        if (response != null || redirected) appendLine("HTTP 跳转：${if (redirected) "有" else "未观察到"}")
+                        api.listStructure?.let { append("goTask：${it.goTask} · 结构行：${it.rows} · 续页标志：${it.continuation}") }
+                    }.trimEnd().ifEmpty { null }
                 }
                 when (result) {
                     is HomeworkSync.Result.Success -> {
@@ -605,6 +628,7 @@ class MainActivity : ComponentActivity() {
                     }
                     is HomeworkSync.Result.Partial -> error = result.diagnostic.userMessage()
                     is HomeworkSync.Result.Failure -> error = when (result) {
+                        HomeworkSync.Result.Failure.ALREADY_RUNNING -> "正在同步作业，请稍后再试。"
                         HomeworkSync.Result.Failure.LOGIN_EXPIRED -> {
                             details = null
                             signedIn = false
@@ -632,14 +656,18 @@ class MainActivity : ComponentActivity() {
                     else "未能获取详情，请重试或在学习通网页中查看。")
                 }
             } catch (cancelled: CancellationException) {
-                val live = currentAccount()
-                if (live != activeAccount) adoptAccount(live)
-                showingCache = snapshot != null
-                error = "已取消同步。"
-                if (detailRequest != null) {
-                    detailRequest = null
-                    detailRequestAccount = null
-                    toast("已取消同步，未打开详情。")
+                if (account == activeAccount) {
+                    val live = currentAccount()
+                    if (live != activeAccount) adoptAccount(live)
+                    else {
+                        showingCache = snapshot != null
+                        error = "已取消同步。"
+                        if (detailRequestAccount == activeAccount) {
+                            detailRequest = null
+                            detailRequestAccount = null
+                            toast("已取消同步，未打开详情。")
+                        }
+                    }
                 }
                 throw cancelled
             } finally {
@@ -706,7 +734,7 @@ private fun AppRoot(
             when (tab) {
                 1 -> savedTabs.SaveableStateProvider("schedule") { schedule(Modifier.fillMaxSize(), onImmersiveChange) }
                 2 -> mine(Modifier.fillMaxSize())
-                else -> homework(Modifier.fillMaxSize())
+                else -> savedTabs.SaveableStateProvider("homework") { homework(Modifier.fillMaxSize()) }
             }
             dot {
                 onImmersiveChange(false)

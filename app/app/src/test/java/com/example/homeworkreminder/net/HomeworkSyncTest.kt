@@ -2,12 +2,22 @@ package com.example.homeworkreminder.net
 
 import com.example.homeworkreminder.data.Course
 import com.example.homeworkreminder.data.HomeworkCache
+import com.example.homeworkreminder.data.HomeworkTask
+import com.example.homeworkreminder.reminder.ReminderJob
+import com.example.homeworkreminder.reminder.ReminderPlanner
+import com.example.homeworkreminder.reminder.ReminderSettings
+import com.example.homeworkreminder.ui.HomeworkSection
+import com.example.homeworkreminder.ui.partitionHomework
 import com.example.homeworkreminder.ui.remainingTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -63,7 +73,7 @@ class HomeworkSyncTest {
             }
         }
         val result = api.fetch()
-        assertEquals(listOf("1", "5"), requestedDetails)
+        assertEquals(listOf("1", "5"), requestedDetails.sortedBy { it })
         assertEquals(1, result.courses)
         val pending = result.tasks.filter { it.isTodo }
         assertEquals(listOf("2027-01-01 10:00", "2027-01-02 10:00"), pending.map { HtmlParsers.formatTime(it.deadline) })
@@ -72,6 +82,96 @@ class HomeworkSyncTest {
         assertEquals("EXPIRED", expired.status)
         assertEquals(now - 86_400_000, expired.deadline)
         assertEquals("截止时间：2026-12-30 08:00", expired.deadlineText)
+    }
+
+    @Test
+    fun readsEachDistinctPendingDetailEvenWithAListDeadlineAndMobileLink() = runBlocking {
+        fun withMobileLink(id: Int, remaining: String) = row(id, "未交", remaining = remaining).replace(
+            "</div>",
+            """<a href="/work/phone/task-work?courseId=20&amp;classId=10&amp;taskrefId=$id">详情</a></div>""",
+        )
+        val complete = withMobileLink(1, "截止时间：2027-01-02 10:00")
+        val needsDeadline = withMobileLink(2, "剩余1天2小时")
+        val answer = "https://mooc1.chaoxing.com/mooc-ans/work/phone/doHomeWork?courseId=20&classId=10&workId=1&enc=fixture"
+        val details = mutableListOf<String?>()
+        val api = fixtureApi(now) { url -> when (url.encodedPath) {
+            "/mooc-ans/course/phone/courselistdata" -> courses
+            "/work/task-list" -> if (url.queryParameter("pageNum") == null) {
+                page(complete, needsDeadline, totalPage = 2)
+            } else continuation(needsDeadline, row(3, "已完成"))
+            "/work/phone/task-work" -> {
+                val id = url.queryParameter("taskrefId")
+                details += id
+                if (id == "1") """开始时间：未知 <a href="$answer">继续答题</a>"""
+                else "截止时间：2027-01-01 10:00"
+            }
+            else -> error("Unexpected path " + url.encodedPath)
+        } }
+        val snapshot = api.fetch()
+        assertEquals(listOf("1", "2"), details.sortedBy { it })
+        assertEquals(listOf("2027-01-01 10:00", "2027-01-02 10:00"),
+            snapshot.tasks.map { HtmlParsers.formatTime(it.deadline) })
+        assertTrue(snapshot.tasks.all { it.mobileDetailUrl != null })
+        assertEquals(answer, snapshot.tasks.single { it.key == "WORK|20|10|1" }.answerUrl)
+    }
+
+    @Test
+    fun twoDetailsCanOverlapAndAFreeWorkerStartsTheNextItem() = runBlocking {
+        withTimeout(5_000) {
+            val started = Channel<String>(Channel.UNLIMITED)
+            val release = (1..3).associate { it.toString() to CompletableDeferred<Unit>() }
+            val api = fixtureApi(now) { url -> when (url.encodedPath) {
+                "/mooc-ans/course/phone/courselistdata" -> courses
+                "/work/task-list" -> page(row(1, "未交"), row(2, "未交"), row(3, "未交"))
+                else -> {
+                    val id = requireNotNull(url.queryParameter("taskrefId"))
+                    started.send(id)
+                    release.getValue(id).await()
+                    "截止时间：2027-01-02 10:00"
+                }
+            } }
+            val sync = async { api.fetch() }
+            assertEquals(setOf("1", "2"), setOf(started.receive(), started.receive()))
+            assertTrue(started.tryReceive().isFailure)
+            release.getValue("2").complete(Unit)
+            assertEquals("3", started.receive())
+            release.getValue("1").complete(Unit)
+            release.getValue("3").complete(Unit)
+            assertEquals(3, sync.await().tasks.size)
+        }
+    }
+
+    @Test
+    fun throttlingStopsPendingDetailsAndKeepsTheLastCompleteCache() = runBlocking {
+        withTimeout(5_000) {
+            val account = "local-test-account"
+            val storage = seededCache()
+            val original = storage.encoded
+            val siblingStarted = CompletableDeferred<Unit>()
+            val siblingStopped = CompletableDeferred<Unit>()
+            val api = fixtureApi(now) { url -> when (url.encodedPath) {
+                "/mooc-ans/course/phone/courselistdata" -> courses
+                "/work/task-list" -> page(row(1, "未交"), row(2, "未交"), row(3, "未交"))
+                else -> when (url.queryParameter("taskrefId")) {
+                    "1" -> {
+                        siblingStarted.await()
+                        throw HttpStatusFailure(429)
+                    }
+                    "2" -> try {
+                        siblingStarted.complete(Unit)
+                        awaitCancellation()
+                    } finally {
+                        siblingStopped.complete(Unit)
+                    }
+                    else -> error("Queued details must stop after HTTP 429")
+                }
+            } }
+            val result = storage.open().refresh(account, { true }, api::fetch) as HomeworkSync.Result.Partial
+            assertEquals(SyncDiagnostic.Reason.HttpStatus(429), result.diagnostic.reason)
+            assertTrue(siblingStopped.isCompleted)
+            assertEquals(original, storage.encoded)
+            assertEquals(1, storage.writes)
+        }
     }
 
     @Test
@@ -223,16 +323,49 @@ class HomeworkSyncTest {
         for (body in listOf("<main>无权限</main>", "<main>系统繁忙</main>", "<main aria-busy='true'></main>")) {
             val api = fixtureApi(now) { url -> when (url.encodedPath) {
                 "/mooc-ans/course/phone/courselistdata" -> courses
-                "/work/task-list" -> page(row(1, "未交"))
+                "/work/task-list" -> page(row(1, "未交", remaining = "剩余2天2小时"), row(2, "未交"))
                 else -> body
             } }
             val result = storage.open().refresh("local-test-account", { true }, api::fetch)
             val success = result as HomeworkSync.Result.Success
-            val entry = success.cache.tasks.single()
-            // 错误页不得被当作详情：截止时间保持未知，不凭空生成。
-            assertEquals(0L, entry.deadline)
+            val byId = success.cache.tasks.associateBy { it.reminderId }
+            val previous = byId.getValue(HomeworkCache.reminderKey("local-test-account", "WORK|20|10|1"))
+            val discovered = byId.getValue(HomeworkCache.reminderKey("local-test-account", "WORK|20|10|2"))
+            assertEquals("2027-01-02 10:00", HtmlParsers.formatTime(previous.deadline))
+            assertEquals(0L, discovered.deadline)
             assertTrue(storage.encoded != original)
         }
+    }
+
+    @Test
+    fun failedDetailsKeepOnlyOldDeadlinesCompatibleWithTheNewCountdown() = runBlocking {
+        val sync = TestCache().open()
+        val account = "local-test-account"
+        val hour = 3_600_000L
+        val compatibleDeadline = now + 26 * hour + hour / 2
+        val oldDeadlines = listOf(now - hour, now + 29 * hour, compatibleDeadline)
+        val oldTasks = oldDeadlines.mapIndexed { index, deadline ->
+            HomeworkTask("WORK|20|10|${index + 1}", "20", "合成课程", "作业 ${index + 1}", "TODO",
+                deadline = deadline, deadlineText = HtmlParsers.formatTime(deadline))
+        }
+        val oldSync = sync.refresh(account, { true }) { ChaoxingApi.Snapshot(1, oldTasks, now - 2 * hour) }
+        assertTrue(oldSync is HomeworkSync.Result.Success)
+
+        val api = fixtureApi(now) { url -> when (url.encodedPath) {
+            "/mooc-ans/course/phone/courselistdata" -> courses
+            "/work/task-list" -> page(*(1..3).map { row(it, "未交", title = "作业 $it") }.toTypedArray())
+            "/mooc-ans/android/mtaskmsgspecial" -> throw HttpStatusFailure(503)
+            else -> error("Unexpected path")
+        } }
+        val result = sync.refresh(account, { true }, api::fetch) as HomeworkSync.Result.Success
+        val entries = result.cache.tasks.sortedBy { it.title }
+        assertEquals(listOf(0L, 0L, compatibleDeadline), entries.map { it.deadline })
+        assertEquals(listOf("剩余1天2小时", "剩余1天2小时"), entries.take(2).map { it.deadlineText })
+        assertEquals(mapOf(HomeworkSection.PENDING to entries), partitionHomework(entries, now))
+
+        val jobs = entries.map { ReminderJob(requireNotNull(it.reminderId), it.courseName, it.title, it.deadline) }
+        val plan = ReminderPlanner { now }.reconcile(ReminderSettings(enabled = true, offsets = listOf(60)), jobs)
+        assertEquals(listOf(entries.last().reminderId), plan.schedule.map { it.key.jobId })
     }
 
     @Test
@@ -473,6 +606,31 @@ class HomeworkSyncTest {
     }
 
     @Test
+    fun newRefreshIsRejectedDuringAnActiveAttemptAndAllowedAfterCancellation() = runBlocking {
+        withTimeout(5_000) {
+            val storage = seededCache()
+            val account = "local-test-account"
+            val sync = storage.open()
+            val started = CompletableDeferred<Unit>()
+            val active = launch {
+                sync.refresh(account, { true }) {
+                    started.complete(Unit)
+                    awaitCancellation()
+                }
+            }
+            started.await()
+            assertEquals(HomeworkSync.Result.Failure.ALREADY_RUNNING, sync.refresh(account, { true }) {
+                error("Duplicate refresh must not request data")
+            })
+            active.cancelAndJoin()
+            assertEquals(1, storage.writes)
+            assertTrue(sync.refresh(account, { true }) { ChaoxingApi.Snapshot(1, emptyList(), now) }
+                is HomeworkSync.Result.Success)
+            assertEquals(2, storage.writes)
+        }
+    }
+
+    @Test
     fun crossCourseSyncCollectsEveryCourseAndKeepsSameTitlesSeparate() = runBlocking {
         val twoCourses = courses.replace(
             "</ul>",
@@ -496,7 +654,7 @@ class HomeworkSyncTest {
         }
         val snapshot = api.fetch()
         assertEquals(2, snapshot.courses)
-        assertEquals(listOf("1", "7", "8"), requested)
+        assertEquals(listOf("1", "7", "8"), requested.sortedBy { it })
         assertEquals(3, snapshot.tasks.size)
         val sameTitle = snapshot.tasks.filter { it.title == "同名作业" }
         assertEquals(setOf("WORK|20|10|1", "WORK|21|11|7"), sameTitle.map { it.key }.toSet())

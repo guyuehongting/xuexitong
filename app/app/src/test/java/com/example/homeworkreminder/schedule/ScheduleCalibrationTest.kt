@@ -83,12 +83,12 @@ class ScheduleCalibrationTest {
     }
 
     @Test
-    fun `相同文件重新确认生成包含替换日期与选中来源的完整快照`() {
+    fun `重新校准生成包含替换日期与选中来源的完整快照`() {
         val review = ScheduleReview("虚构学期", termStart.toString(), 18, schoolPeriodDtos(), emptyList())
         val source = ScheduleSource("虚构文件", review, imported = true, id = "test")
-        val previous = ScheduleCatalog().selectCalibrated(source)
+        val previous = ScheduleCatalog().saveAndSelect(source)
         val updated = source.copy(review = review.copy(termStart = "2026-09-05"))
-        val committed = previous.selectCalibrated(updated)
+        val committed = previous.saveAndSelect(updated)
         assertEquals(source, previous.sources[source.id])
         assertEquals(committed, Json.decodeFromString<ScheduleCatalog>(Json.encodeToString(ScheduleCatalog.serializer(), committed)))
         assertEquals(updated, committed.sources[committed.selectedId])

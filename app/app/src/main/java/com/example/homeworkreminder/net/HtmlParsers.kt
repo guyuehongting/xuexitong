@@ -44,32 +44,26 @@ internal object HtmlParsers {
         val empty: Boolean,
     )
 
-    /** 诊断用：只记录页面是否具备行结构与续页标记，不代表列表可用。 */
-    fun listStructure(html: String): SyncDiagnostic.ListStructure {
-        val doc = Jsoup.parse(html)
-        val totalPage = doc.selectFirst("#totalPage")?.attr("value")?.toIntOrNull() ?: 0
-        return SyncDiagnostic.ListStructure(
-            goTask = doc.selectFirst("li[onclick*=goTask]") != null,
-            rows = doc.select("li[onclick*=goTask]").size,
-            continuation = totalPage > 1 || hasContinuation(doc),
-        )
-    }
-
     private fun hasContinuation(doc: Document) = doc.selectFirst(".pagination, .pager") != null ||
         doc.select("a[rel][href], link[rel][href]").any { node ->
             node.attr("rel").split(Regex("\\s+")).any { it.equals("next", ignoreCase = true) }
         }
 
     /** 只有明确的空态或完整的行集合才算识别成功，其余情况抛出带分类的异常。 */
-    fun parseTaskListPage(html: String, courseId: String, classId: String, courseName: String, base: String): TaskListPage {
+    fun parseTaskListPage(
+        html: String, courseId: String, classId: String, courseName: String, base: String,
+        onStructure: (SyncDiagnostic.ListStructure) -> Unit = {},
+    ): TaskListPage {
         val doc = Jsoup.parse(html)
+        val totalPage = doc.selectFirst("#totalPage")?.attr("value")?.toIntOrNull() ?: 0
+        val rows = doc.select("li[onclick*=goTask]")
+        val continuation = hasContinuation(doc)
+        onStructure(SyncDiagnostic.ListStructure(rows.isNotEmpty(), rows.size, totalPage > 1 || continuation))
         val hint = pageHint(html, doc)
         if (hint != null && hint != SyncDiagnostic.Reason.Category.LIST_EMPTY_MARKER) throw UnrecognizedWorkList(hint)
         // 未知的续页协议宁可拒绝，也不猜测下一页地址。
-        if (hasContinuation(doc)) throw UnrecognizedWorkList(SyncDiagnostic.Reason.Category.LIST_CONTINUATION)
+        if (continuation) throw UnrecognizedWorkList(SyncDiagnostic.Reason.Category.LIST_CONTINUATION)
         val pageNum = doc.selectFirst("#pageNum")?.attr("value")?.toIntOrNull() ?: 0
-        val totalPage = doc.selectFirst("#totalPage")?.attr("value")?.toIntOrNull() ?: 0
-        val rows = doc.select("li[onclick*=goTask]")
         val emptyMarker = doc.select(".empty, .empty-state, .no-data").any { node ->
             isVisible(node) && node.text().trimEnd('。', '！', '!', '…').trim() in emptyListMessages
         }
@@ -147,6 +141,16 @@ internal object HtmlParsers {
         val hourMs = (hours.toLongOrNull() ?: 0) * 3_600_000
         val minuteMs = (minutes.toLongOrNull() ?: 0) * 60_000
         return dayMs + hourMs + minuteMs
+    }
+
+    fun remainingPrecisionMillis(text: String): Long {
+        val (days, hours, minutes) = remainingPattern.find(text)?.destructured ?: return 0
+        return when {
+            minutes.isNotEmpty() -> 60_000L
+            hours.isNotEmpty() -> 3_600_000L
+            days.isNotEmpty() -> 86_400_000L
+            else -> 0
+        }
     }
 
     private fun isVisible(node: org.jsoup.nodes.Element): Boolean =

@@ -10,6 +10,28 @@ internal const val DEBUG_JOB_ID = "debug"
 internal val DEBUG_OFFSETS = listOf(5, 4)
 internal const val DEBUG_TEST_DURATION_MS = 5 * MINUTE_MS + 30_000L
 
+internal enum class ReminderOffsetUnit(val minutesPerUnit: Int) {
+    MINUTES(1),
+    HOURS(60),
+}
+
+internal fun parseOffsetMinutes(input: String, unit: ReminderOffsetUnit): Int? {
+    val number = buildString {
+        for (char in input.trim()) {
+            append(when (char) {
+                '.', ',', '．', '，' -> '.'
+                else -> char.digitToIntOrNull()?.digitToChar() ?: return null
+            })
+        }
+    }
+    val value = number.toBigDecimalOrNull() ?: return null
+    return try {
+        value.multiply(unit.minutesPerUnit.toBigDecimal()).intValueExact().takeIf { it in 1..MAX_OFFSET_MINUTES }
+    } catch (_: ArithmeticException) {
+        null
+    }
+}
+
 @Serializable
 internal data class ReminderSettings(
     val enabled: Boolean = false,

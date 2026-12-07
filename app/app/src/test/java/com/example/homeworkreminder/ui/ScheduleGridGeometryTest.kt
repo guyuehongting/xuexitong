@@ -11,6 +11,13 @@ class ScheduleGridGeometryTest {
     private val slot = 40.dp
     private val count = 11
 
+    @Test fun weekReturnButtonLeavesSpaceForHeadingOnNarrowScreensAndWithLargeText() {
+        assertEquals(56.dp, weekReturnButtonWidth(320.dp, 1f))
+        assertEquals(0.dp, weekReturnButtonWidth(303.dp, 1f))
+        assertEquals(0.dp, weekReturnButtonWidth(360.dp, 1.5f))
+        assertEquals(84.dp, weekReturnButtonWidth(408.dp, 1.5f))
+    }
+
     @Test fun rowsKeepRowHeightAndShareGapCoordinates() {
         for (period in 1..count) {
             assertEquals(slot, GridRows.bottom(period, slot, count) - GridRows.top(period, slot, count))

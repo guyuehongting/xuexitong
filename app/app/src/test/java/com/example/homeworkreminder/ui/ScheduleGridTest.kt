@@ -9,6 +9,13 @@ import org.junit.Test
 class ScheduleGridTest {
     private val review = ScheduleReview("test", "2026-11-16", 3, emptyList(), emptyList())
 
+    @Test fun emptyScheduleOffersImportWithNormalCopy() {
+        assertEquals(
+            ScheduleEmptyContent("还没有课表", "导入教务 Excel（.xls）、本应用导出的 Excel（.xlsx）或项目课表（.json）。", "导入课表"),
+            scheduleEmptyContent,
+        )
+    }
+
     @Test fun currentPeriodUsesDisplayedWeekAndExactLocalTime() {
         fun period(week: Int, now: String) = currentGridPeriod(review, week, LocalDateTime.parse(now))
         assertEquals(3, period(2, "2026-11-26T10:35"))

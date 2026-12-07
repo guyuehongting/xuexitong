@@ -1,6 +1,5 @@
 package com.example.homeworkreminder.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -16,6 +15,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.homeworkreminder.schedule.ScheduleReview
 import com.example.homeworkreminder.schedule.ScheduleSource
@@ -24,6 +24,7 @@ import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
 
 private val controlDateFormat = DateTimeFormatter.ofPattern("M/d")
+private val weekArrowWidth = 48.dp
 private val termPattern = Regex("^\\s*(\\d{4})\\s*[-–－~至]\\s*(\\d{4})\\s*[-–－_\\s]?\\s*([12一二三四])\\s*$")
 private val semesterNames = mapOf("1" to "第一学期", "2" to "第二学期",
     "一" to "第一学期", "二" to "第二学期",
@@ -40,12 +41,12 @@ internal fun scheduleTermLabel(term: String): String {
     return "$from–$to 学年 · $semester"
 }
 
-/** 选课表时真正有用的两个信息：多少门课、有没有开学日期。 */
-private fun scheduleSourceSummary(source: ScheduleSource): String {
+private fun scheduleSourceSummary(source: ScheduleSource, showCourses: Boolean): String {
     val review = source.review
-    val courses = review.records.filter { it.canPlace }.map { it.name }.distinct().size
+    val courses = review.records.filter { it.canPlace }.map { it.name }.distinct()
     val date = if (review.termStart == null) "未设开学日期" else "已设开学日期"
-    return "$courses 门课 · $date"
+    val summary = "${courses.size} 门课 · $date"
+    return if (showCourses && courses.isNotEmpty()) "$summary\n${courses.take(2).joinToString("、")}" else summary
 }
 
 @Composable
@@ -72,8 +73,6 @@ internal fun ScheduleControls(
     onLogin: () -> Unit,
 ) {
     val review = selected?.review
-    val typography = MaterialTheme.typography
-    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
     val needCheck = review?.let { it.anomalies + it.conflicts } ?: 0
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (review != null) SettingsSection("本周") {
@@ -97,7 +96,7 @@ internal fun ScheduleControls(
                 LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
                 HintRow(it)
             }
-            SettingsRow("选课表文件", summary = "从本机选 Excel，导入后覆盖当前课表",
+            SettingsRow("选课表文件", summary = "从本机添加课表，可在「课表来源」切换",
                 onClick = onImport.takeIf { !busy })
             HorizontalDivider()
             SettingsRow(if (review != null) "导出 Excel" else if (error == null) "读取课表" else "重试读取",
@@ -109,6 +108,7 @@ internal fun ScheduleControls(
                 onClick = onPeriodTimes.takeIf { !busy },
             )
         }
+        if (selected != null) ScheduleSources(sources, selected.id, busy, onSelectSource)
         SettingsSection("导入与校准") {
             if (loginExpired) {
                 SettingsRow("重新登录学习通", summary = "作业同步需要重新登录",
@@ -140,41 +140,56 @@ internal fun ScheduleControls(
                 )
             }
         }
-        if (selected != null) SettingsSection("课表来源") {
-            // 按学期分组：同一学期的几份导入放一起，换学期时不用在长列表里找。
-            val groups = sources.groupBy { it.review.term }.toList().sortedByDescending { it.first }
-            groups.forEachIndexed { index, (term, group) ->
-                if (index > 0) HorizontalDivider()
-                Text(
-                    scheduleTermLabel(term),
-                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    }
+}
+
+@Composable
+private fun ScheduleSources(sources: List<ScheduleSource>, selectedId: String, busy: Boolean, select: (ScheduleSource) -> Unit) {
+    SettingsSection("课表来源") {
+        val groups = sources.groupBy { it.review.term }.toSortedMap(reverseOrder())
+        groups.entries.forEachIndexed { index, (term, group) ->
+            if (index > 0) HorizontalDivider()
+            Text(
+                scheduleTermLabel(term),
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            val labelCounts = group.groupingBy { it.label }.eachCount()
+            for ((row, source) in group.sortedWith(compareBy({ it.label }, { it.id })).withIndex()) {
+                if (row > 0) HorizontalDivider(Modifier.padding(start = 16.dp))
+                val current = source.id == selectedId
+                SettingsRow(
+                    title = source.label.ifBlank { "未命名课表" },
+                    summary = scheduleSourceSummary(source, showCourses = labelCounts.getValue(source.label) > 1),
+                    trailing = if (current) {
+                        { Icon(Icons.Filled.Check, contentDescription = "当前使用", tint = MaterialTheme.colorScheme.primary) }
+                    } else null,
+                    onClick = if (!current && !busy) { { select(source) } } else null,
                 )
-                for ((row, source) in group.sortedBy { it.label }.withIndex()) {
-                    if (row > 0) HorizontalDivider(Modifier.padding(start = 16.dp))
-                    val current = source.id == selected.id
-                    SettingsRow(
-                        title = source.label.ifBlank { "未命名课表" },
-                        summary = scheduleSourceSummary(source),
-                        trailing = { if (current) Icon(Icons.Filled.Check, contentDescription = "当前使用", tint = MaterialTheme.colorScheme.primary) },
-                        onClick = { if (!current && !busy) onSelectSource(source) },
-                    )
-                }
             }
         }
     }
+}
+
+/** 给周次和日期预留宽度。窄屏仍可从周次菜单回本周。 */
+internal fun weekReturnButtonWidth(available: Dp, fontScale: Float): Dp {
+    val scale = fontScale.coerceAtLeast(1f)
+    val button = 56.dp * scale
+    val heading = 96.dp * scale
+    return if (available >= (weekArrowWidth + button) * 2 + heading) button else 0.dp
 }
 
 @Composable
 internal fun WeekNavigation(review: ScheduleReview, week: Int, today: LocalDate, busy: Boolean, select: (Int) -> Unit) {
     val current = review.currentWeek(today)
     val weeks = remember(review.totalWeeks) { (1..review.totalWeeks).toList() }
-    Column {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val returnWidth = weekReturnButtonWidth(maxWidth, LocalDensity.current.fontScale)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            // 左侧补上「回本周」那个 56dp，与右侧等宽，中间的周次才落在屏幕正中
-            Spacer(Modifier.width(56.dp))
             WeekArrow("‹", "上一周", !busy && week > 1) { select(week - 1) }
+            // 对称留位放在箭头内侧，箭头和网格共用页面边缘。
+            Spacer(Modifier.width(returnWidth))
             ControlMenu(weeks, { if (it == current) "回本周 · 第 $it 周" else "第 $it 周" }, select, Modifier.weight(1f)) { show ->
                 TextButton(onClick = show, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     contentPadding = PaddingValues(vertical = 2.dp)) {
@@ -189,13 +204,13 @@ internal fun WeekNavigation(review: ScheduleReview, week: Int, today: LocalDate,
             }
             // 「回本周」放在下一周左边：它紧贴周次，翻多了随手一点就回来；
             // 固定宽度占位，避免它出现/消失时左右箭头跟着跳。
-            if (week != current) {
+            if (week != current && returnWidth > 0.dp) {
                 TextButton(onClick = { select(current) }, enabled = !busy,
-                    modifier = Modifier.width(56.dp).heightIn(min = 48.dp),
+                    modifier = Modifier.width(returnWidth).heightIn(min = 48.dp),
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
                 ) { Text("回本周", fontSize = 13.sp, maxLines = 1, color = MaterialTheme.colorScheme.primary) }
             } else {
-                Spacer(Modifier.width(56.dp))
+                Spacer(Modifier.width(returnWidth))
             }
             WeekArrow("›", "下一周", !busy && week < review.totalWeeks) { select(week + 1) }
         }
@@ -204,7 +219,7 @@ internal fun WeekNavigation(review: ScheduleReview, week: Int, today: LocalDate,
 
 @Composable
 private fun WeekArrow(glyph: String, label: String, enabled: Boolean, action: () -> Unit) {
-    IconButton(onClick = action, enabled = enabled, modifier = Modifier.size(48.dp)
+    IconButton(onClick = action, enabled = enabled, modifier = Modifier.size(weekArrowWidth)
         .semantics { contentDescription = label }) {
         Text(glyph, Modifier.clearAndSetSemantics { }, fontSize = 24.sp,
             color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f))

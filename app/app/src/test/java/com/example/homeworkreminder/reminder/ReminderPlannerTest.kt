@@ -1,5 +1,7 @@
 package com.example.homeworkreminder.reminder
 
+import com.example.homeworkreminder.reminder.ReminderOffsetUnit.HOURS
+import com.example.homeworkreminder.reminder.ReminderOffsetUnit.MINUTES
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -24,6 +26,25 @@ class ReminderPlannerTest {
     @Test fun customOffsetsAreDeduplicatedAndValidated() {
         assertEquals(listOf(30, 90), plan(settings = settings.copy(offsets = listOf(30, 90, 30, 0, -1, MAX_OFFSET_MINUTES + 1)))
             .schedule.map { it.key.offsetMinutes })
+    }
+
+    @Test fun customMinutesAndDecimalHoursConvertToWholeMinutes() {
+        assertEquals(37, parseOffsetMinutes("37", MINUTES))
+        assertEquals(120, parseOffsetMinutes("2", HOURS))
+        assertEquals(90, parseOffsetMinutes(" 1.5 ", HOURS))
+        assertEquals(15, parseOffsetMinutes("0,25", HOURS))
+        assertEquals(90, parseOffsetMinutes("１．５", HOURS))
+        assertEquals(MAX_OFFSET_MINUTES, parseOffsetMinutes("720", HOURS))
+        assertEquals(MAX_OFFSET_MINUTES, parseOffsetMinutes("43200", MINUTES))
+    }
+
+    @Test fun invalidCustomOffsetsAreRejectedWithoutRoundingOrTruncating() {
+        for (input in listOf("", "0", "-2", "1.5", "2小时", "1 5", "1e2", "43,200", "43201", "432001", "99999999999")) {
+            assertNull(input, parseOffsetMinutes(input, MINUTES))
+        }
+        for (input in listOf("0.01", "0.001", "720.1", "99999999999")) {
+            assertNull(input, parseOffsetMinutes(input, HOURS))
+        }
     }
 
     @Test fun changedDeadlineCancelsAndReschedulesTheSameKeys() {

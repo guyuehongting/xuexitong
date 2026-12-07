@@ -29,7 +29,7 @@ internal data class InAppReminderState(
         if (synced <= 0 || synced > now || now - synced > 1440 * MINUTE_MS) return emptyList()
         val lead = settings.offsets(notification).filter { it in 1..MAX_OFFSET_MINUTES }.maxOrNull()
             ?: return emptyList()
-        val excluded = seen[owner].orEmpty()
+        val excluded = if (com.example.homeworkreminder.data.TestMode.isDemoHomework(cache)) emptySet() else seen[owner].orEmpty()
         return cache.tasks.asSequence().filter {
             val id = it.reminderId
             id != null && id.isNotBlank() && id !in excluded && it.deadline > now && it.deadline - now <= lead * MINUTE_MS

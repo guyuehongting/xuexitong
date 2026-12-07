@@ -42,7 +42,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -64,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.homeworkreminder.data.HomeworkCache
+import com.example.homeworkreminder.data.TestMode
 import com.example.homeworkreminder.net.HtmlParsers
 import com.example.homeworkreminder.net.PLATFORM_ZONE
 import com.example.homeworkreminder.reminder.DEBUG_JOB_ID
@@ -124,6 +124,9 @@ internal fun reminderItemIndex(groups: List<HomeworkGroup>, target: String): Int
     return null
 }
 
+internal fun shouldShowHomeworkSkeleton(snapshot: HomeworkCache?, syncing: Boolean): Boolean =
+    syncing && snapshot == null
+
 @Composable
 internal fun HomeworkScreen(
     snapshot: HomeworkCache?,
@@ -147,6 +150,7 @@ internal fun HomeworkScreen(
     onReminderTargetShown: () -> Unit = {},
 ) {
     val listState = rememberLazyListState()
+    val awaitingFirstSnapshot = remember { snapshot == null }
     val now by produceState(System.currentTimeMillis()) {
         while (true) {
             delay(15_000)
@@ -196,21 +200,15 @@ internal fun HomeworkScreen(
             cacheAccountUnconfirmed = cacheAccountUnconfirmed,
             loginExpired = loginExpired,
         )
-        // 骨架屏：手动刷新（当前是实时数据）或根本没有数据时出现；
-        // 启动时已有缓存则在缓存上同步，避免「缓存 → 骨架 → 列表」三段跳。
-        if (syncing && (!showingCache || tasks.isEmpty())) {
+        if (shouldShowHomeworkSkeleton(snapshot, syncing)) {
             HomeworkSkeletonList(Modifier.weight(1f))
         } else if (activeModule != null) {
-            AppearOnEnter(Modifier.weight(1f)) {
-                HomeworkModule(activeModule, partitions[activeModule].orEmpty(), now, Modifier.fillMaxSize(),
-                    detailIds, detailPendingId, onOpenDetail)
-            }
+            HomeworkModule(activeModule, partitions[activeModule].orEmpty(), now, Modifier.weight(1f),
+                detailIds, detailPendingId, onOpenDetail)
         } else if (groups.isEmpty() && reminderTarget != DEBUG_JOB_ID) {
-            AppearOnEnter(Modifier.weight(1f)) {
-                HomeworkEmpty(snapshot, now, signedIn, syncing, onSync, onLogin, showingCache, Modifier.fillMaxSize())
-            }
+            HomeworkEmpty(snapshot, now, signedIn, syncing, onSync, onLogin, showingCache, Modifier.weight(1f))
         } else {
-            AppearOnEnter(Modifier.weight(1f)) {
+            AppearOnEnter(awaitingFirstSnapshot && snapshot != null, Modifier.weight(1f)) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -249,8 +247,8 @@ internal fun HomeworkScreen(
  * 动效关闭时直接以终态渲染，不播任何动画。
  */
 @Composable
-private fun AppearOnEnter(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    val motion = motionAllowed
+private fun AppearOnEnter(animate: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
+    val motion = animate && motionAllowed
     val progress = remember { Animatable(if (motion) 0f else 1f) }
     LaunchedEffect(Unit) {
         if (motion) progress.animateTo(1f, tween(durationMillis = 240, easing = FastOutSlowInEasing))
@@ -324,11 +322,7 @@ private fun HomeworkSummaryBar(
             ) {
                 TypewriterTitle("作业", Modifier.weight(1f))
                 IconButton(onClick = onSync, enabled = !syncing) {
-                    if (syncing) {
-                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Outlined.Refresh, contentDescription = "同步作业")
-                    }
+                    Icon(Icons.Outlined.Refresh, contentDescription = "同步作业")
                 }
             }
             Text(
@@ -351,6 +345,7 @@ private fun HomeworkSummaryBar(
 }
 
 private fun summaryCaption(snapshot: HomeworkCache?, now: Long, showingCache: Boolean): String {
+    if (TestMode.isDemoHomework(snapshot)) return "演示模式 · 示例数据（非学习通真实作业）"
     if (snapshot == null) return "尚未完整同步"
     val syncedAt = snapshot.syncedAtMillis ?: return "${snapshot.courses} 门课程 · 同步时间未知"
     val stamp = HtmlParsers.formatTime(syncedAt)
@@ -415,6 +410,7 @@ private fun HomeworkNotice(
             action = onLogin
         }
         cacheAccountUnconfirmed -> {
+            if (TestMode.demoMode) return
             container = MaterialTheme.colorScheme.surfaceContainerHigh
             content = MaterialTheme.colorScheme.onSurface
             icon = Icons.Outlined.Info
@@ -454,7 +450,6 @@ private fun HomeworkNotice(
                     TextButton(onClick = action) { Text(actionLabel, style = MaterialTheme.typography.labelMedium) }
                 }
             }
-            if (syncing) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (diagnostic != null) {
                 TextButton(onClick = { detailOpen = !detailOpen }, contentPadding = PaddingValues(0.dp)) {
                     Text(if (detailOpen) "收起详情" else "详情", style = MaterialTheme.typography.labelSmall)

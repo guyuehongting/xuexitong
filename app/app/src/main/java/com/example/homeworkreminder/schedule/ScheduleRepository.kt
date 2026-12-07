@@ -11,6 +11,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
@@ -59,49 +60,49 @@ class ScheduleRepository(private val context: Context) {
     @Serializable
     private data class AdjustmentRecord(val adjustment: WeeklyAdjustment?)
 
-    internal suspend fun sources(): List<ScheduleSource> = withContext(Dispatchers.IO) {
+    internal suspend fun loadSources(): LoadedScheduleSources = withContext(Dispatchers.IO) {
         val builtIn = runCatching { context.assets.open("schedule.json").bufferedReader().use { ScheduleImport.fromJson(it.readText()) } }
         val keys = imports.listFiles().orEmpty().map { it.name.substringBefore('.') }.distinct()
             .filter { it.matches(Regex("[0-9a-f]{64}")) && (File(imports, "$it.json").exists() || File(imports, "$it.json.bak").exists()) }
-        val local = keys.mapNotNull { key ->
-            runCatching {
-                AtomicFile(File(imports, "$key.json")).openRead().bufferedReader().use {
-                    json.decodeFromString<ScheduleSource>(it.readText())
-                }
-            }.getOrNull()
-        }
-        val saved = synchronized(catalogLock) { readCatalog() }
+        val (local, saved) = synchronized(catalogLock) { keys.mapNotNull(::readLegacySource) to readCatalog() }
         val stored = (local.associateBy { it.id } + saved.sources).values
             .map { it.copy(review = ScheduleImport.normalizeStored(it.review)) }
             .sortedWith(compareByDescending<ScheduleSource> { it.review.term }.thenBy { it.label }.thenBy { it.id })
-        val bundled = builtIn.getOrNull()
-        if (bundled != null) listOf(ScheduleSource("内置课表", bundled)) + stored
-        else if (stored.isNotEmpty()) stored else throw builtIn.exceptionOrNull()!!
+        val bundled = builtIn.getOrElse { if (it is FileNotFoundException || stored.isNotEmpty()) null else throw it }
+        val available = listOfNotNull(bundled?.let { ScheduleSource("内置课表", it) }) + stored
+        val remembered = saved.selectedId ?: prefs.getString(KEY_SELECTED_SOURCE, null)
+        LoadedScheduleSources(available, selectedScheduleSource(available, remembered))
     }
 
-    internal suspend fun readManualImport(uri: Uri): ScheduleSource = withContext(Dispatchers.IO) {
+    private fun readLegacySource(id: String): ScheduleSource? = runCatching {
+        readStored(AtomicFile(File(imports, "$id.json")))?.let { json.decodeFromString<ScheduleSource>(it) }
+    }.getOrNull()
+
+    /** 文件解析成功即保存来源和选择。相同内容沿用现有来源 ID、日期和逐周编辑。 */
+    internal suspend fun importDocument(uri: Uri): ScheduleSource = withContext(Dispatchers.IO) {
         val bytes = context.contentResolver.openInputStream(uri)?.use(::readScheduleBytes)
             ?: throw IOException("无法打开所选文件。")
-        val review = ScheduleImport.decode(bytes)
-        val id = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-        ScheduleSource(displayName(uri) ?: "导入文件", review, imported = true, id = id)
+        val source = importedScheduleSource(bytes, displayName(uri) ?: "导入文件")
+        val saved = synchronized(catalogLock) {
+            val current = readCatalog()
+            val legacy = if (source.id in current.sources) null else readLegacySource(source.id)
+            current.selectImported(source, legacy).also { writeCatalog(it) }
+        }
+        val imported = saved.sources.getValue(source.id)
+        imported.copy(review = ScheduleImport.normalizeStored(imported.review))
     }
 
     /** 保存开学日期（第 1 周周一）。内置课表已带日期，不在这里改。 */
     internal suspend fun calibrate(source: ScheduleSource, termStart: LocalDate): ScheduleSource = withContext(Dispatchers.IO) {
         require(source.imported && source.id != "built-in")
         val updated = source.copy(review = source.review.copy(termStart = termStart.toString()))
-        synchronized(catalogLock) { writeCatalog(readCatalog().selectCalibrated(updated)) }
+        synchronized(catalogLock) { writeCatalog(readCatalog().saveAndSelect(updated)) }
         updated
     }
 
     /** 上次选中的课表来源；完全退出再进也沿用。 */
-    internal suspend fun rememberedSourceId(): String? = withContext(Dispatchers.IO) {
-        synchronized(catalogLock) { readCatalog().selectedId ?: prefs.getString(KEY_SELECTED_SOURCE, null) }
-    }
-
     internal suspend fun rememberSource(id: String) = withContext(Dispatchers.IO) {
-        synchronized(catalogLock) { writeCatalog(readCatalog().copy(selectedId = id)) }
+        synchronized(catalogLock) { writeCatalog(readCatalog().select(id)) }
     }
 
     /** 课表格内字号倍率（0.8–1.5），浏览时一键放大/缩小用。 */
@@ -152,7 +153,7 @@ private class AtomicFileWeekEditsStore(private val folder: File) : WeekEditsStor
 
 private fun readStored(file: AtomicFile): String? = try {
     file.openRead().bufferedReader().use { it.readText() }
-} catch (_: java.io.FileNotFoundException) {
+} catch (_: FileNotFoundException) {
     null
 }
 
@@ -170,13 +171,29 @@ private fun writeAtomically(file: AtomicFile, text: String) {
 @Serializable
 internal data class ScheduleSource(val label: String, val review: ScheduleReview, val imported: Boolean = false, val id: String = "built-in")
 
+internal data class LoadedScheduleSources(val sources: List<ScheduleSource>, val selected: ScheduleSource?)
+
 @Serializable
 internal data class ScheduleCatalog(
     val sources: Map<String, ScheduleSource> = emptyMap(),
     val selectedId: String? = null,
 ) {
-    fun selectCalibrated(source: ScheduleSource) = ScheduleCatalog(sources + (source.id to source), source.id)
+    fun select(id: String) = copy(selectedId = id)
+
+    fun selectImported(source: ScheduleSource, legacy: ScheduleSource? = null): ScheduleCatalog =
+        saveAndSelect(sources[source.id] ?: legacy?.takeIf { it.id == source.id } ?: source)
+
+    fun saveAndSelect(source: ScheduleSource) = ScheduleCatalog(sources + (source.id to source), source.id)
 }
+
+internal fun importedScheduleSource(bytes: ByteArray, label: String): ScheduleSource {
+    val review = ScheduleImport.decode(bytes)
+    val id = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    return ScheduleSource(label, review, imported = true, id = id)
+}
+
+internal fun selectedScheduleSource(sources: List<ScheduleSource>, selectedId: String?): ScheduleSource? =
+    sources.firstOrNull { it.id == selectedId } ?: sources.firstOrNull { it.imported } ?: sources.firstOrNull()
 
 private val catalogLock = Any()
 private const val EDITS = "schedule-week-edits"

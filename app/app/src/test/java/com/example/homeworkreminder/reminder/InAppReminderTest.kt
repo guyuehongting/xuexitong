@@ -1,6 +1,12 @@
 package com.example.homeworkreminder.reminder
 
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.SemanticsModifierNode
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsConfiguration
 import com.example.homeworkreminder.data.HomeworkCache
+import com.example.homeworkreminder.ui.dismissInAppReminderOnClick
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.*
@@ -58,5 +64,21 @@ class InAppReminderTest {
         val moved = cache(task("one", 123), task("three", 456))
         assertTrue(restored.candidates(moved, owner, notification, now).isEmpty())
         assertEquals(2, restored.candidates(cache(*moved.tasks.toTypedArray(), marker = other), other, notification, now).size)
+    }
+
+    @Test fun cardClickExposesALabeledAccessibilityActionThatDismisses() {
+        var dismissals = 0
+        val modifier = Modifier.dismissInAppReminderOnClick { dismissals++ }
+        val semantics = modifier.foldIn(SemanticsConfiguration()) { config, element ->
+            val node = (element as? ModifierNodeElement<*>)?.create()
+            if (node is SemanticsModifierNode) with(node) { config.applySemantics() }
+            config
+        }
+
+        val click = semantics[SemanticsActions.OnClick]
+        assertEquals("关闭作业临期提醒", click.label)
+        assertEquals(0, dismissals)
+        assertTrue(requireNotNull(click.action).invoke())
+        assertEquals(1, dismissals)
     }
 }
