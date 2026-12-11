@@ -26,6 +26,7 @@
 local.properties
 .gradle/
 build/
+.kotlin/
 .idea/
 .env
 .env.*
