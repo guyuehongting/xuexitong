@@ -27,9 +27,19 @@ import com.example.homeworkreminder.data.noticeNotificationLine
 import com.example.homeworkreminder.data.Prefs
 import com.example.homeworkreminder.data.TestMode
 import com.example.homeworkreminder.net.currentAccount
+import com.example.homeworkreminder.net.ChaoxingApi
 import com.example.homeworkreminder.net.CourseActivitySource
+import com.example.homeworkreminder.net.HomeworkSync
 import com.example.homeworkreminder.net.NoticeSync
 import com.example.homeworkreminder.net.noticeSources
+import com.example.homeworkreminder.data.SubmittedMarks
+import android.webkit.CookieManager
+import android.webkit.WebSettings
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import java.util.concurrent.TimeUnit
 import com.example.homeworkreminder.widget.WidgetRefresh
 import kotlinx.coroutines.CancellationException
 import java.io.IOException
@@ -109,6 +119,53 @@ internal class ReminderRuntime private constructor(private val context: Applicat
             reminderOperation { coordinator.deliverDiscovered(owner, notices, current) }
         },
     )
+
+    /**
+     * 后台定时同步作业：app 没打开时也能发现新作业并投递通知。
+     *
+     * 只做这一件事。登录失效、网络失败、结构变化都直接返回 false ——
+     * 后台没有界面可以解释错误，也不该因此让 WorkManager 反复重试耗电；
+     * 这些情况用户下次打开 app 时会重新同步。
+     */
+    suspend fun syncHomeworkInBackground(): Boolean = reminderOperation {
+        // 后台进程里 WebView 可能还没初始化，而 CookieManager 依赖它。
+        // 先显式预热一次：初始化不了就明确退出，不要让它静默变成「读不到 cookie → 没有新作业」。
+        val webViewReady = runCatching {
+            WebSettings.getDefaultUserAgent(context)
+            CookieManager.getInstance()
+        }.isSuccess
+        if (!webViewReady) return@reminderOperation false
+        val owner = localOwner() ?: return@reminderOperation false
+        val stillCurrent = { localOwner() == owner }
+        val api = ChaoxingApi.forAndroid(backgroundUserAgent(), stillCurrent = stillCurrent)
+        val sync = HomeworkSync(
+            prefs::homeworkCache,
+            { SubmittedMarks(prefs, it).all() },
+            { account, ids -> SubmittedMarks(prefs, account).removeAll(ids) },
+        ) { cache, current -> prefs.saveHtmlHomeworkCache(cache, current) }
+        val result = runCatching { sync.refresh(owner, stillCurrent) { api.fetch { } } }.getOrNull()
+        if (result !is HomeworkSync.Result.Success || result.newTasks.isEmpty()) return@reminderOperation false
+        postNewHomework(owner, result.newTasks, stillCurrent)
+        true
+    }
+
+    /**
+     * 后台同步靠 WebView 的 UA 才能拿到和前台一样的页面。
+     * 后台进程里 WebView 可能初始化失败，降级用系统 UA —— 宁可少报，不要因此抛异常。
+     */
+    private fun backgroundUserAgent(): String = runCatching { WebSettings.getDefaultUserAgent(context) }
+        .getOrElse { System.getProperty("http.agent").orEmpty() }
+
+    /**
+     * 15 分钟是 WorkManager 的周期下限；Doze 下系统会推迟，做不到准点。
+     * 这里要的是「有新作业时最终能弹出来」，不是准点。
+     */
+    fun scheduleBackgroundSync() {
+        val request = PeriodicWorkRequestBuilder<HomeworkSyncWorker>(15, TimeUnit.MINUTES)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .build()
+        work.enqueueUniquePeriodicWork(BACKGROUND_SYNC_WORK, ExistingPeriodicWorkPolicy.KEEP, request)
+    }
 
     suspend fun refresh() = reminderOperation {
         coordinator.clearDiscovered(keepCurrent = true)
@@ -376,7 +433,13 @@ internal class ReminderRuntime private constructor(private val context: Applicat
     companion object {
         @Volatile private var instance: ReminderRuntime? = null
         fun get(context: Context): ReminderRuntime = instance ?: synchronized(this) {
-            instance ?: ReminderRuntime(context.applicationContext as Application).also { instance = it }
+            instance ?: ReminderRuntime(context.applicationContext as Application).also {
+                instance = it
+                it.scheduleBackgroundSync()
+            }
         }
     }
 }
+
+/** 后台定时同步的唯一任务名；KEEP 策略保证重复调度不会叠加。 */
+private const val BACKGROUND_SYNC_WORK = "homework-background-sync"
