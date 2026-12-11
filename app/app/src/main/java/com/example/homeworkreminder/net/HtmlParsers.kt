@@ -275,7 +275,11 @@ internal object HtmlParsers {
             start?.toLocalDate() ?: publishedDate
         }
         val raw = endField.find(text)?.groupValues?.get(1).orEmpty()
-        var deadline = parseDateTime(raw, anchor)
+        // 没有任何参照日期时，只能按「不晚于今天的最近一次」定年。
+        // 按未来算会把去年的作业推成明年，界面显示「剩余 341 天」，比判成已截止更坑。
+        // 理论力学这类课程页整页都没有「剩余…」，只能走这条路。
+        var deadline = if (anchor != null) parseDateTime(raw, anchor)
+            else parseDateTimeBackward(raw, Instant.ofEpochMilli(nowMillis).atZone(PLATFORM_ZONE).toLocalDate())
         if (deadline != null && remainingMillis > 0) {
             val target = nowMillis + remainingMillis
             val parsed = deadline.atZone(PLATFORM_ZONE).toInstant().toEpochMilli()
@@ -303,6 +307,23 @@ internal object HtmlParsers {
                 (m < reference.monthValue || (m == reference.monthValue && d < reference.dayOfMonth))
             LocalDateTime.of(baseYear + if (rolls) 1 else 0, m, d, hour.toInt(), minute.toInt(), second.toIntOrNull() ?: 0)
         }.getOrNull()
+    }
+
+    /**
+     * 无年份又无参照时的定年：取「不晚于 [reference] 的最近一次」。
+     * 只在没有任何倒计时或开始时间可用时才调用，因此不能按「下一年的同一天」算。
+     */
+    private fun parseDateTimeBackward(raw: String, reference: LocalDate): LocalDateTime? {
+        val match = datePart.matchEntire(raw) ?: return null
+        val (year, month, day, hour, minute, second) = match.destructured
+        if (year.isNotEmpty()) return parseDateTime(raw, reference)
+        val m = month.toIntOrNull() ?: return null
+        val d = day.toIntOrNull() ?: return null
+        val candidate = runCatching {
+            LocalDateTime.of(reference.year, m, d, hour.toInt(), minute.toInt(), second.toIntOrNull() ?: 0)
+        }.getOrNull() ?: return null
+        return if (candidate.toLocalDate().isAfter(reference)) runCatching { candidate.minusYears(1) }.getOrNull()
+        else candidate
     }
 
     fun formatTime(timestamp: Long): String = display.format(Instant.ofEpochMilli(timestamp))

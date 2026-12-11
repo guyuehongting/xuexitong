@@ -25,6 +25,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.time.LocalDateTime
 import java.time.ZonedDateTime
 
 /**
@@ -388,7 +389,30 @@ class HomeworkSyncTest {
         val result = HtmlParsers.parseWorkDetail("截止时间：未知 开始时间：2026-12-26 10:00", "2026-12-25")
         assertEquals(0L, result.deadline)
         assertEquals("不限", HtmlParsers.parseWorkDetail("截止时间：长期有效").deadlineText)
-        assertEquals("01-02 09:30（年份未知）", HtmlParsers.parseWorkDetail("截止时间：01-02 09:30").deadlineText)
+    }
+
+    @Test
+    fun yearlessDeadlineWithoutCountdownFallsBackToThePast() {
+        // 学习通不再给「剩余…」= 它认为已截止；此时把 11-17 推成明年会变成「还有 341 天」。
+        val now = LocalDateTime.of(2026, 12, 11, 17, 0).atZone(PLATFORM_ZONE).toInstant().toEpochMilli()
+        val past = HtmlParsers.parseWorkDetail("开始时间：11-10 10:18 截止时间：11-17 11:18", nowMillis = now)
+        assertEquals(LocalDateTime.of(2026, 11, 17, 11, 18).atZone(PLATFORM_ZONE).toInstant().toEpochMilli(), past.deadline)
+        assertEquals("", past.deadlineText)
+        // 今年还没到的月日也不推到明年：没有倒计时就没有「未来」的依据。
+        val earlier = HtmlParsers.parseWorkDetail("截止时间：01-02 09:30", nowMillis = now)
+        assertEquals(LocalDateTime.of(2026, 1, 2, 9, 30).atZone(PLATFORM_ZONE).toInstant().toEpochMilli(), earlier.deadline)
+    }
+
+    @Test
+    fun countdownStillDecidesTheYearWhenPresent() {
+        // 有倒计时时必须继续按「未来」定年，不能被反向推断覆盖。
+        val now = LocalDateTime.of(2026, 12, 11, 17, 0).atZone(PLATFORM_ZONE).toInstant().toEpochMilli()
+        val detail = HtmlParsers.parseWorkDetail(
+            "截止时间：12-31 23:55",
+            nowMillis = now,
+            remainingMillis = 20L * 24 * 3_600_000,
+        )
+        assertEquals(LocalDateTime.of(2026, 12, 31, 23, 55).atZone(PLATFORM_ZONE).toInstant().toEpochMilli(), detail.deadline)
     }
 
     @Test
