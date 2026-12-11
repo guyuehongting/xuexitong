@@ -1,5 +1,6 @@
 package com.example.homeworkreminder.reminder
 
+import com.example.homeworkreminder.reminder.ReminderOffsetUnit.DAYS
 import com.example.homeworkreminder.reminder.ReminderOffsetUnit.HOURS
 import com.example.homeworkreminder.reminder.ReminderOffsetUnit.MINUTES
 import org.junit.Assert.*
@@ -18,9 +19,24 @@ class ReminderPlannerTest {
         assertEquals(listOf(job.deadline - 720 * MINUTE_MS, job.deadline - 60 * MINUTE_MS), plan().schedule.map { it.triggerAt })
     }
 
-    @Test fun skipsPastOrCurrentSlotsAndExpiredOrUnknownDeadlines() {
-        assertEquals(listOf(60), plan(job.copy(deadline = now + 120 * MINUTE_MS)).schedule.map { it.key.offsetMinutes })
-        for (deadline in listOf(now + 60 * MINUTE_MS, now, now - 1, 0)) assertTrue(plan(job.copy(deadline = deadline)).schedule.isEmpty())
+    @Test fun catchesUpOneDueSlotAndSkipsExpiredOrUnknownDeadlines() {
+        val due = plan(job.copy(deadline = now + 60 * MINUTE_MS)).schedule.single()
+        assertEquals(60, due.key.offsetMinutes)
+        assertTrue(due.catchUp)
+        for (deadline in listOf(now, now - 1, 0)) assertTrue(plan(job.copy(deadline = deadline)).schedule.isEmpty())
+    }
+
+    @Test fun sevenDayOffsetCanDeliverOnceForHomeworkDueInSixDays() {
+        val sevenDays = settings.copy(offsets = listOf(10080))
+        val homework = job.copy(deadline = now + 6 * 1440 * MINUTE_MS)
+        val slot = plan(homework, sevenDays).retained.single()
+        assertEquals(ReminderKey(job.id, 10080), slot.key)
+        assertFalse(slot.delivered)
+        assertTrue(planner.canDeliver(sevenDays, homework, slot))
+        val delivered = slot.copy(delivered = true)
+        val next = planner.reconcile(sevenDays, listOf(homework), listOf(delivered))
+        assertEquals(listOf(delivered), next.retained)
+        assertTrue(next.schedule.isEmpty())
     }
 
     @Test fun customOffsetsAreDeduplicatedAndValidated() {
@@ -36,6 +52,9 @@ class ReminderPlannerTest {
         assertEquals(90, parseOffsetMinutes("１．５", HOURS))
         assertEquals(MAX_OFFSET_MINUTES, parseOffsetMinutes("720", HOURS))
         assertEquals(MAX_OFFSET_MINUTES, parseOffsetMinutes("43200", MINUTES))
+        assertEquals(10080, parseOffsetMinutes("7", DAYS))
+        assertEquals(MAX_OFFSET_MINUTES, parseOffsetMinutes("30", DAYS))
+        assertNull(parseOffsetMinutes("31", DAYS))
     }
 
     @Test fun invalidCustomOffsetsAreRejectedWithoutRoundingOrTruncating() {

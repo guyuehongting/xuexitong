@@ -40,6 +40,17 @@ class Prefs private constructor(context: Context) {
         NoticeSnapshot.decode(sp.getString(noticeKey(owner, source), null))
 
     @Synchronized
+    internal fun demoNoticeReadKeys(): Set<String> = sp.getStringSet(KEY_DEMO_NOTICE_READ, null).orEmpty().toSet()
+
+    @Synchronized
+    internal fun markDemoNoticeRead(key: String): Boolean {
+        val previous = demoNoticeReadKeys()
+        if (sp.edit().putStringSet(KEY_DEMO_NOTICE_READ, previous + key).commit()) return true
+        sp.edit().putStringSet(KEY_DEMO_NOTICE_READ, previous).commit()
+        return false
+    }
+
+    @Synchronized
     internal fun saveNoticeSnapshot(
         owner: String, source: String, snapshot: NoticeSnapshot, stillCurrent: () -> Boolean,
     ): Boolean = saveSnapshot(noticeKey(owner, source), snapshot.encode(), stillCurrent)
@@ -84,6 +95,40 @@ class Prefs private constructor(context: Context) {
 
     @Synchronized
     internal fun motionEnabled(): Boolean = sp.getBoolean(KEY_MOTION_ENABLED, true)
+
+    @Synchronized
+    internal fun noticeAlertsEnabled(): Boolean = sp.getBoolean("notice_alerts_enabled", true)
+
+    @Synchronized
+    internal fun setNoticeAlertsEnabled(enabled: Boolean): Boolean {
+        val previous = noticeAlertsEnabled()
+        if (sp.edit().putBoolean("notice_alerts_enabled", enabled).commit()) return true
+        sp.edit().putBoolean("notice_alerts_enabled", previous).commit()
+        return false
+    }
+
+    internal fun widgetShowClasses(): Boolean = sp.getBoolean("widget_show_classes", true)
+    internal fun setWidgetShowClasses(enabled: Boolean) = sp.edit().putBoolean("widget_show_classes", enabled).apply()
+
+    internal fun widgetShowHomework(): Boolean = sp.getBoolean("widget_show_homework", true)
+    internal fun setWidgetShowHomework(enabled: Boolean) = sp.edit().putBoolean("widget_show_homework", enabled).apply()
+
+    internal fun widgetShowNotice(): Boolean = sp.getBoolean("widget_show_notice", true)
+    internal fun setWidgetShowNotice(enabled: Boolean) = sp.edit().putBoolean("widget_show_notice", enabled).apply()
+
+    internal fun widgetShowExam(): Boolean = sp.getBoolean("widget_show_exam", true)
+    internal fun setWidgetShowExam(enabled: Boolean) = sp.edit().putBoolean("widget_show_exam", enabled).apply()
+
+    @Synchronized
+    internal fun liveUpdateEnabled(): Boolean = sp.getBoolean("live_update_enabled", false)
+
+    @Synchronized
+    internal fun setLiveUpdateEnabled(enabled: Boolean): Boolean {
+        val previous = liveUpdateEnabled()
+        if (sp.edit().putBoolean("live_update_enabled", enabled).commit()) return true
+        sp.edit().putBoolean("live_update_enabled", previous).commit()
+        return false
+    }
 
     @Synchronized
     internal fun setMotionEnabled(enabled: Boolean): Boolean {
@@ -200,6 +245,7 @@ class Prefs private constructor(context: Context) {
         private const val KEY_HOMEWORK_CACHE = "homework_snapshot"
         private const val KEY_HTML_HOMEWORK_CACHE = "homework_snapshot_html_v1"
         private const val KEY_ACCOUNT_SLOTS = "account_slots_v1"
+        private const val KEY_DEMO_NOTICE_READ = "demo_notice_read"
 
         @Volatile
         private var instance: Prefs? = null

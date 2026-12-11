@@ -23,6 +23,7 @@ class ReminderCoordinatorTest {
     private var failEnqueue = false
     private var failCancel = false
     private var notificationsAllowed = true
+    private val checkedJobIds = mutableListOf<Set<String>>()
 
     private fun coordinator() = ReminderCoordinator(
         clock = Clock { now },
@@ -35,8 +36,21 @@ class ReminderCoordinatorTest {
         cancelNotification = {},
         enqueue = { slot -> if (failEnqueue) throw IOException("enqueue interrupted"); queued.putIfAbsent(slot.workName, slot) },
         notificationsAllowed = { notificationsAllowed },
-        notify = { slot, _ -> shown += slot.key; true },
+        notify = { batch -> shown += batch.map { it.slot.key }; true },
+        clearOrphanedDeadlineBatches = { checkedJobIds += it },
     )
+
+    @Test fun reconciliationChecksBatchesAgainstTheSavedPlanEvenWithoutPendingCancellations() = runBlocking {
+        val coordinator = coordinator()
+        coordinator.update { it }
+        assertEquals(listOf(setOf("fixture-job")), checkedJobIds)
+        cache = HomeworkCache(ownerA, 1, emptyList())
+        coordinator.update { it }
+        assertTrue(state.pendingCancellation.isEmpty())
+        assertEquals(emptySet<String>(), checkedJobIds.last())
+        coordinator.update { it }
+        assertEquals(listOf(setOf("fixture-job"), emptySet(), emptySet()), checkedJobIds)
+    }
 
     @Test fun refreshDropsOldBindingWhenLocalIdentityDisappears() = runBlocking {
         coordinator().update { it }
@@ -124,6 +138,21 @@ class ReminderCoordinatorTest {
         assertEquals(listOf(60), queued.values.map { it.key.offsetMinutes })
     }
 
+    @Test fun simultaneousDeadlinesAreDeliveredOnceAsOneBatch() = runBlocking {
+        val other = entry.copy(title = "Second fixture homework", reminderId = "other-job")
+        val later = entry.copy(deadline = entry.deadline + MINUTE_MS, reminderId = "later-job")
+        cache = HomeworkCache(ownerA, 1, listOf(entry, other, later))
+        coordinator().update { it }
+        val early = queued.values.first()
+        now = early.triggerAt
+        assertTrue(coordinator().deliver(early.key, early.deadline))
+        val simultaneous = queued.values.filter { it.triggerAt == now }
+        assertEquals(simultaneous.map { it.key }, shown)
+        simultaneous.forEach { coordinator().deliver(it.key, it.deadline) }
+        assertEquals(2, shown.size)
+        assertEquals(simultaneous.map { it.key }.toSet(), state.slots.filter { it.delivered }.map { it.key }.toSet())
+    }
+
     @Test fun savedCustomOffsetsReconcileWithOtherTiersWhenSettingsOrDeadlineChange() = runBlocking {
         val minutes = requireNotNull(parseOffsetMinutes("37", ReminderOffsetUnit.MINUTES))
         val hours = requireNotNull(parseOffsetMinutes("1.5", ReminderOffsetUnit.HOURS))
@@ -153,5 +182,22 @@ class ReminderCoordinatorTest {
             mapOf(60 to now + 15 * MINUTE_MS, 37 to now + 38 * MINUTE_MS),
             queued.values.associate { it.key.offsetMinutes to it.triggerAt },
         )
+    }
+
+    @Test fun newlyDiscoveredHomeworkInsideSevenDayWindowIsPostedOnce() = runBlocking {
+        cache = HomeworkCache(ownerA, 2, listOf(entry.copy(deadline = now + 6 * 1440 * MINUTE_MS)))
+        val coordinator = coordinator()
+        val key = ReminderKey(requireNotNull(entry.reminderId), 10080)
+        notificationsAllowed = false
+        coordinator.update { it.copy(settings = it.settings.copy(offsets = listOf(10080))) }
+        assertEquals(key, state.slots.single().key)
+        assertFalse(state.slots.single().delivered)
+        assertTrue(shown.isEmpty())
+        notificationsAllowed = true
+        coordinator.update { it }
+        coordinator.update { it }
+        assertEquals(listOf(key), shown)
+        assertTrue(state.slots.single().delivered)
+        assertTrue(queued.isEmpty())
     }
 }

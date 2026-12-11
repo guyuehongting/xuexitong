@@ -11,6 +11,16 @@ internal data class Notice(
     val course: String,
     val timeLabel: String?,
     val hasStableId: Boolean,
+    /** 活动结束时间；为空表示不确定，按「未知」对待。 */
+    val endTimeMillis: Long? = null,
+    /** 活动开始时间；详情页需要它才能说清「什么时候开始的」。旧快照没有，允许为空。 */
+    val startTimeMillis: Long? = null,
+    /** 采到时就已结束或已参与：入收件箱，但不发通知提醒。 */
+    val expired: Boolean = false,
+    // 旧快照没有课程定位参数，仍须能恢复已读状态和通知正文。
+    val courseId: String? = null,
+    val classId: String? = null,
+    val cpi: String? = null,
 )
 
 @Serializable
@@ -36,8 +46,15 @@ internal data class InboxNotice(
 )
 
 internal val demoInbox = listOf(
+    InboxNotice("activity", "课程通知", Notice("activity:8000184566599", "11.8签到", "线性代数A",
+        "11-08 18:40", true, expired = true)),
+    InboxNotice("activity", "课程通知", Notice("activity:7000182405525", "二维码签到", "马克思主义基本原理",
+        "11-26 12:10", true, expired = true), isRead = true),
     InboxNotice("exam", "考试", Notice("demo-exam", "数据库原理期末考试", "数据库原理",
         "开始时间 12月18日 09:00", true)),
     InboxNotice("general", "其他通知", Notice("demo-general", "实验课教室调整", "计算机网络",
         "发布时间 12月7日 14:30", true), isRead = true),
 )
+
+internal fun demoInboxWithReadKeys(readKeys: Collection<String>): List<InboxNotice> =
+    demoInbox.map { it.copy(isRead = it.isRead || it.notice.key in readKeys) }

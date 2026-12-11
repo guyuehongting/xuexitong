@@ -21,6 +21,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import com.example.homeworkreminder.data.Prefs
 import com.example.homeworkreminder.data.maskPhone
 import androidx.compose.material3.HorizontalDivider
@@ -44,6 +45,11 @@ import androidx.compose.ui.unit.dp
 import com.example.homeworkreminder.BuildConfig
 import com.example.homeworkreminder.data.AccountSlot
 import com.example.homeworkreminder.reminder.ReminderRuntime
+import com.example.homeworkreminder.reminder.LiveUpdateStatus
+import com.example.homeworkreminder.widget.WidgetRefresh
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun MineScreen(
@@ -53,6 +59,7 @@ internal fun MineScreen(
     signedIn: Boolean,
     loginExpired: Boolean,
     onLogin: () -> Unit,
+    resumed: Boolean,
     accountUid: String?,
     accountBusy: Boolean,
     onOpenAccount: () -> Unit = {},
@@ -65,14 +72,23 @@ internal fun MineScreen(
     onAutoSyncOnLaunchChange: (Boolean) -> Unit,
     motionEnabled: Boolean,
     onMotionEnabledChange: (Boolean) -> Unit,
+    noticeAlertsEnabled: Boolean,
+    onNoticeAlertsEnabledChange: (Boolean) -> Unit,
+    onOpenNotices: () -> Unit,
 ) {
     var accountPage by rememberSaveable { mutableStateOf(false) }
+    var backgroundPage by rememberSaveable { mutableStateOf(false) }
     if (accountPage) {
         AccountScreen(accountUid, signedIn, loginExpired, accountBusy, { accountPage = false },
             onLogin, onAddAccount, onSwitchAccount, onLogout, modifier)
         return
     }
     val context = LocalContext.current
+    val readiness = remember(runtime, resumed, backgroundPage) { runtime.backgroundReadiness() }
+    if (backgroundPage) {
+        BackgroundReadinessScreen(readiness, onBack = { backgroundPage = false }, modifier = modifier)
+        return
+    }
     val profile = remember(context, accountUid, accountPage) { accountUid?.let(Prefs.get(context)::cachedAccountProfile) }
     var documentName by rememberSaveable { mutableStateOf<String?>(null) }
     Column(
@@ -105,13 +121,33 @@ internal fun MineScreen(
                 })
             }
             SettingsSection("提醒") {
+                SettingsRow("通知", "通知提醒", icon = Icons.Outlined.Notifications to Color(0xFFF59E0B),
+                    onClick = onOpenNotices, trailing = {
+                        Switch(checked = noticeAlertsEnabled, onCheckedChange = onNoticeAlertsEnabledChange,
+                            modifier = Modifier.semantics { contentDescription = "通知提醒" })
+                    })
+                HorizontalDivider()
                 ReminderControls(runtime, reminderError) { open ->
                     SettingsRow("截止提醒设置", "通知栏与应用内提醒", icon = Icons.Outlined.Notifications to Color(0xFFF59E0B), onClick = open)
                 }
+                HorizontalDivider()
+                LiveUpdateSetting(runtime, readiness.liveUpdates)
+                HorizontalDivider()
+                SettingsRow("后台运行自检", onClick = { backgroundPage = true })
             }
             SettingsSection("课表") {
                 SettingsRow("获取课表文件", icon = Icons.Outlined.DateRange to Color(0xFF10B981),
                     onClick = { openSchedulePortal(context) })
+            }
+            SettingsSection("桌面小组件") {
+                val prefs = remember(context) { Prefs.get(context) }
+                WidgetSectionSwitch("显示下一节课", prefs::widgetShowClasses, prefs::setWidgetShowClasses)
+                HorizontalDivider()
+                WidgetSectionSwitch("显示待办作业", prefs::widgetShowHomework, prefs::setWidgetShowHomework)
+                HorizontalDivider()
+                WidgetSectionSwitch("显示通知", prefs::widgetShowNotice, prefs::setWidgetShowNotice)
+                HorizontalDivider()
+                WidgetSectionSwitch("显示考试", prefs::widgetShowExam, prefs::setWidgetShowExam)
             }
             SettingsSection("关于") {
                 SettingsRow("应用版本", "${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）")
@@ -134,6 +170,58 @@ internal fun MineScreen(
             }
         }
     }
+}
+
+@Composable
+private fun WidgetSectionSwitch(title: String, read: () -> Boolean, save: (Boolean) -> Unit) {
+    val context = LocalContext.current
+    var checked by remember(context) { mutableStateOf(read()) }
+    SettingsRow(title, trailing = {
+        Switch(
+            checked = checked,
+            onCheckedChange = { enabled ->
+                save(enabled)
+                checked = enabled
+                WidgetRefresh.all(context)
+            },
+            modifier = Modifier.semantics { contentDescription = title },
+        )
+    })
+}
+
+@Composable
+private fun LiveUpdateSetting(runtime: ReminderRuntime, status: LiveUpdateStatus) {
+    val title = "实时活动（Android 16+）"
+    val supported = status != LiveUpdateStatus.UNSUPPORTED
+    val summary = "在状态栏和锁屏置顶显示当前课程/截止状态。仅 Android 16 QPR1 及以上支持，其他设备无效果"
+    val scope = rememberCoroutineScope()
+    var checked by remember(runtime) { mutableStateOf(runtime.liveUpdateEnabled()) }
+    var saving by remember { mutableStateOf(false) }
+    var saveFailed by remember { mutableStateOf(false) }
+    val detail = when {
+        saveFailed -> "未能保存实时活动设置，请重试。"
+        !supported -> "当前系统未提供实时活动功能。"
+        checked && status == LiveUpdateStatus.BLOCKED -> "请在后台运行自检中允许系统显示实时活动。"
+        else -> null
+    }
+    SettingsRow(title, listOfNotNull(summary, detail).joinToString("\n"), trailing = {
+        Switch(
+            checked = supported && checked,
+            enabled = supported && !saving,
+            onCheckedChange = { enabled ->
+                saving = true
+                scope.launch {
+                    try {
+                        saveFailed = !withContext(Dispatchers.IO) { runtime.setLiveUpdateEnabled(enabled) }
+                        checked = runtime.liveUpdateEnabled()
+                    } finally {
+                        saving = false
+                    }
+                }
+            },
+            modifier = Modifier.semantics { contentDescription = title },
+        )
+    })
 }
 
 /** 「我的」页登录状态摘要。只依赖会话状态，不暴露账号标识。 */

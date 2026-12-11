@@ -13,6 +13,7 @@ internal const val DEBUG_TEST_DURATION_MS = 5 * MINUTE_MS + 30_000L
 internal enum class ReminderOffsetUnit(val minutesPerUnit: Int) {
     MINUTES(1),
     HOURS(60),
+    DAYS(1440),
 }
 
 internal fun parseOffsetMinutes(input: String, unit: ReminderOffsetUnit): Int? {
@@ -44,7 +45,12 @@ internal data class ReminderJob(val id: String, val course: String, val title: S
 internal data class ReminderKey(val jobId: String, val offsetMinutes: Int)
 
 @Serializable
-internal data class ReminderSlot(val key: ReminderKey, val deadline: Long, val delivered: Boolean = false) {
+internal data class ReminderSlot(
+    val key: ReminderKey,
+    val deadline: Long,
+    val delivered: Boolean = false,
+    val catchUp: Boolean = false,
+) {
     val triggerAt: Long get() = deadline - key.offsetMinutes * MINUTE_MS
     val workName: String get() = "deadline:${key.jobId}:${key.offsetMinutes}:$deadline"
 }
@@ -64,16 +70,23 @@ internal class ReminderPlanner(private val clock: Clock) {
     ): ReminderPlan {
         val now = clock.nowMillis()
         val prior = previous.associateBy { it.key }
+        val offsets = settings.offsets.filter { it in 1..MAX_OFFSET_MINUTES }.distinct()
         val retained = if (!settings.enabled) emptyList() else jobs.asSequence()
             .filter { it.deadline > now && it.deadline > 0 }
             .flatMap { job ->
-                settings.offsets.asSequence().filter { it in 1..MAX_OFFSET_MINUTES }.distinct().mapNotNull { offset ->
-                    val slot = ReminderSlot(ReminderKey(job.id, offset), job.deadline)
+                val slots = offsets.map { ReminderSlot(ReminderKey(job.id, it), job.deadline) }
+                val due = slots.filter { it.triggerAt <= now }
+                // 首次发现作业已在窗口内，只补最接近截止的一档，避免一次弹多条。
+                val catchUp = if (keepDelayed && due.none { prior[it.key]?.deadline == job.deadline }) {
+                    due.minByOrNull { it.key.offsetMinutes }
+                } else null
+                slots.mapNotNull { slot ->
                     val old = prior[slot.key]?.takeIf { it.deadline == slot.deadline }
                     when {
                         old?.delivered == true -> old
                         slot.triggerAt > now -> slot
-                        old != null && keepDelayed -> old // Previously accepted work can still run before its deadline.
+                        old != null && keepDelayed -> old
+                        slot == catchUp -> slot.copy(catchUp = true)
                         else -> null
                     }
                 }

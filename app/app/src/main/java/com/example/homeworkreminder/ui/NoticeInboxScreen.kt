@@ -24,6 +24,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.homeworkreminder.data.InboxNotice
+import com.example.homeworkreminder.data.courseActivitiesUrl
+import com.example.homeworkreminder.data.groupNoticesByCourse
 
 @Composable
 internal fun NoticeInboxScreen(
@@ -58,24 +60,34 @@ internal fun NoticeInboxScreen(
                 if (!syncing) Text("暂无通知", color = colors.onSurfaceVariant)
             }
         } else LazyColumn {
-            items(notices, key = { "${it.sourceId}:${it.notice.key}" }) { entry ->
-                val notice = entry.notice
-                Column(
-                    Modifier.fillMaxWidth().clickable(enabled = !entry.isRead, onClickLabel = "标记为已读") { onRead(entry) }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(notice.title, Modifier.weight(1f).padding(end = 12.dp),
-                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Text(if (entry.isRead) "已读" else "未读", style = MaterialTheme.typography.bodySmall,
-                            color = if (entry.isRead) colors.onSurfaceVariant else colors.primary)
-                    }
-                    Text("${entry.sourceName} · ${notice.course}", style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant)
-                    Text(notice.timeLabel ?: "时间未知", style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant)
+            // 按课程显示未读数，旧通知仍可在各自来源的课程分组中阅读。
+            for ((group, entries) in groupNoticesByCourse(notices)) {
+                item(key = "header:$group") {
+                    Text("${entries.first().notice.course} · 未读 ${entries.count { !it.isRead }}",
+                        Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 }
-                HorizontalDivider(color = colors.outlineVariant)
+                items(entries, key = { "${it.sourceId}:${it.notice.key}" }) { entry ->
+                    val notice = entry.notice
+                    val canOpen = notice.courseActivitiesUrl() != null
+                    Column(
+                        Modifier.fillMaxWidth().clickable(enabled = canOpen || !entry.isRead,
+                            onClickLabel = if (canOpen) "打开课程活动" else "标记为已读") { onRead(entry) }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(notice.title, Modifier.weight(1f).padding(end = 12.dp),
+                                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(if (entry.isRead) "已读" else "未读", style = MaterialTheme.typography.bodySmall,
+                                color = if (entry.isRead) colors.onSurfaceVariant else colors.primary)
+                        }
+                        Text(entry.sourceName, style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant)
+                        Text(notice.timeLabel ?: "时间未知", style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant)
+                    }
+                    HorizontalDivider(color = colors.outlineVariant)
+                }
             }
         }
     }

@@ -3,6 +3,7 @@ package com.example.homeworkreminder.net
 import android.webkit.CookieManager
 import com.example.homeworkreminder.data.Course
 import com.example.homeworkreminder.data.HomeworkTask
+import com.example.homeworkreminder.data.Notice
 import com.example.homeworkreminder.data.TaskStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -36,6 +37,11 @@ internal val COURSE_LIST_URL = ("https://mooc1.chaoxing.com/mooc-ans/course/phon
 /** 官方「任务 → 作业/考试」打开的作业列表页。 */
 internal val WORK_LIST_URL = "https://mooc1.chaoxing.com/work/task-list".toHttpUrl()
 
+internal val INTERACTION_URL = "https://mooc1.chaoxing.com/visit/interaction".toHttpUrl()
+private val ACTIVITY_LIST_URL = "https://widget-course.chaoxing.com/widget/weixin/stucourse/activelist".toHttpUrl()
+private const val ACTIVITY_TYPES = "2,4,5,11,23,42,43,14,51,35,44,48,64,69,57,59,74,77,80"
+private val interactionFid = Regex("""\bfid["'\s:=]{1,12}([0-9]+)""")
+
 internal class LoginRequired : IOException()
 internal class HomeworkSessionChanged : IOException()
 internal open class UnrecognizedPage : IOException()
@@ -61,6 +67,7 @@ internal class ChaoxingApi(
     private val loadDetailPage: (suspend (HttpUrl) -> LoadedPage)? = null,
     private val loadNoticePage: suspend (HttpUrl) -> String = load,
 ) {
+    private var fid: String? = null
     internal var listStructure: SyncDiagnostic.ListStructure? = null
         private set
     companion object {
@@ -96,6 +103,25 @@ internal class ChaoxingApi(
     suspend fun fetchCourses(): List<Course> = fetchCourses(load)
 
     internal suspend fun fetchNoticeCourses(): List<Course> = fetchCourses(loadNoticePage)
+
+    internal suspend fun fetchCourseActivities(course: Course): List<Notice> {
+        val institution = fid ?: (interactionFid.find(loadNoticePage(INTERACTION_URL))?.groupValues?.get(1)
+            ?: throw UnrecognizedPage()).also { fid = it }
+        val url = ACTIVITY_LIST_URL.newBuilder()
+            .addQueryParameter("DB_STRATEGY", "COURSEID")
+            .addQueryParameter("STRATEGY_PARA", "courseId")
+            .addQueryParameter("fid", institution)
+            .addQueryParameter("courseId", course.courseId)
+            .addQueryParameter("classId", course.classId)
+            .addQueryParameter("activeTypes", ACTIVITY_TYPES)
+            .addQueryParameter("cpi", course.cpi)
+            .build()
+        val json = loadNoticePage(url)
+        // 用请求中的课程参数定位列表页，活动行无需提供详情链接。
+        return withContext(Dispatchers.Default) {
+            parseCourseActivities(json, course.name, nowMillis(), course.courseId, course.classId, course.cpi)
+        }
+    }
 
     private suspend fun fetchCourses(loadPage: suspend (HttpUrl) -> String): List<Course> {
         val html = loadPage(COURSE_LIST_URL)
@@ -274,12 +300,19 @@ internal fun parseCourseList(html: String): List<Course> {
         // 有课程条目却缺班级编号时不能静默跳过，否则会少读课程。
         if (courseId.isEmpty() || classId.isEmpty()) throw UnrecognizedPage()
         val name = item.selectFirst(".courseName")?.text()?.trim().orEmpty()
-        Course(courseId, classId, name)
+        // cpi 多在 li 属性上，也有页面塞进课程链接；两处都取不到就留空，退回旧行为。
+        val cpi = item.attr("cpi").trim().ifEmpty {
+            CPI_IN_HREF.find(item.selectFirst("a[href]")?.attr("href").orEmpty())?.groupValues?.get(1).orEmpty()
+        }
+        Course(courseId, classId, name, cpi)
     }
     // 空的课程片段无法区分“没有课”与“页面未加载”，不拿它覆盖旧结果。
     if (courses.isEmpty()) throw UnrecognizedPage()
     return courses.distinctBy { it.courseId to it.classId }
 }
+
+// 活动列表接口不带 cpi 时服务端多半只回空列表，所以要从各种写法的课程链接里把这个值挖出来。
+private val CPI_IN_HREF = Regex("""[?&]cpi=([0-9]+)""")
 
 private val http = OkHttpClient.Builder()
     .followRedirects(false)
@@ -303,7 +336,10 @@ private suspend fun loadChaoxingPage(
         if (keepPage && (target.encodedPath != url.encodedPath || target.encodedQuery != url.encodedQuery)) {
             throw UnrecognizedRedirect()
         }
-        if (!target.isHttps || target.port != 443 || target.host !in MOOC_HOSTS ||
+        // 活动域名只用于活动列表请求，其他页面仍使用原有的课程域名校验。
+        val activityPage = url.host == ACTIVITY_LIST_URL.host && target.host == ACTIVITY_LIST_URL.host &&
+            target.encodedPath == ACTIVITY_LIST_URL.encodedPath
+        if (!target.isHttps || target.port != 443 || (target.host !in MOOC_HOSTS && !activityPage) ||
             target.username.isNotEmpty() || target.password.isNotEmpty()
         ) throw UnrecognizedRedirect()
         val request = Request.Builder().url(target).header("Accept-Language", "zh-CN,zh;q=0.9")

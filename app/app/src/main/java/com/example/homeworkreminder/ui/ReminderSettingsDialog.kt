@@ -198,4 +198,5 @@ private val ReminderOffsetUnit.label: String
     get() = when (this) {
         ReminderOffsetUnit.MINUTES -> "分钟"
         ReminderOffsetUnit.HOURS -> "小时"
+        ReminderOffsetUnit.DAYS -> "天"
     }

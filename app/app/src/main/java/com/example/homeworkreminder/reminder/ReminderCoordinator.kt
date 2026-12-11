@@ -8,6 +8,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 
+internal data class DueReminder(val slot: ReminderSlot, val job: ReminderJob)
+
 internal class ReminderCoordinator(
     clock: Clock,
     private val readState: suspend () -> ReminderState,
@@ -19,9 +21,11 @@ internal class ReminderCoordinator(
     private val cancelNotification: (ReminderKey) -> Unit,
     private val enqueue: suspend (ReminderSlot) -> Unit,
     private val notificationsAllowed: () -> Boolean,
-    private val notify: (ReminderSlot, ReminderJob) -> Boolean,
-    private val notifyDiscovered: (String, InboxNotice, () -> Boolean) -> Unit = { _, _, _ -> },
+    private val notify: (List<DueReminder>) -> Boolean,
+    private val notifyDiscovered: (String, List<InboxNotice>, () -> Boolean) -> Unit = { _, _, _ -> },
     private val clearDiscoveredExcept: (String?) -> Unit = {},
+    private val noticeAlertsEnabled: () -> Boolean = { true },
+    private val clearOrphanedDeadlineBatches: (Set<String>) -> Unit = {},
 ) {
     private val clock = clock
     private val planner = ReminderPlanner(clock)
@@ -34,12 +38,8 @@ internal class ReminderCoordinator(
 
     suspend fun deliverDiscovered(owner: String, notices: List<InboxNotice>, stillCurrent: () -> Boolean) =
         mutex.withLock {
-            val eligible = { stillCurrent() && localOwner() == owner }
-            if (!eligible() || !notificationsAllowed()) return@withLock
-            for (notice in notices) {
-                if (!eligible()) break
-                notifyDiscovered(owner, notice, eligible)
-            }
+            val eligible = { noticeAlertsEnabled() && stillCurrent() && localOwner() == owner }
+            if (notices.isNotEmpty() && eligible() && notificationsAllowed()) notifyDiscovered(owner, notices, eligible)
         }
 
     suspend fun clearDiscovered(keepCurrent: Boolean) = mutex.withLock {
@@ -67,8 +67,9 @@ internal class ReminderCoordinator(
             accountMarker = desired.accountMarker.takeIf { cache != null },
             testDeadline = desired.testDeadline.takeIf { desired.settings.enabled && it > clock.nowMillis() } ?: 0,
         )
+        val jobs = realJobs(cache)
         val plans = listOf(
-            planner.reconcile(next.settings, realJobs(cache), old.slots.filterNot { it.key.jobId == DEBUG_JOB_ID }, old.legacyAlarmsCleared),
+            planner.reconcile(next.settings, jobs, old.slots.filterNot { it.key.jobId == DEBUG_JOB_ID }, old.legacyAlarmsCleared),
             planner.reconcile(next.settings.copy(offsets = DEBUG_OFFSETS), testJobs(next), old.slots.filter { it.key.jobId == DEBUG_JOB_ID }, old.legacyAlarmsCleared),
         )
         val updated = next.copy(
@@ -79,8 +80,20 @@ internal class ReminderCoordinator(
         if (updated.slots.count { !it.delivered } > 400) throw IOException("Too many reminder tasks")
         if (!old.legacyAlarmsCleared) clearLegacy(old.slots)
         if (old != updated) saveState(updated)
-        finishCancellation(updated, runningWork)
-        for (slot in plans.flatMap { it.schedule }) enqueue(slot)
+        val settled = finishCancellation(updated, runningWork)
+        // 用已写入的档位对账，避免清扫时读到尚未完成的提醒计划。
+        clearOrphanedDeadlineBatches(settled.slots.map { it.key.jobId }.toSet())
+        val (catchUp, scheduled) = plans.flatMap { it.schedule }.partition { it.catchUp }
+        for (slot in scheduled) enqueue(slot)
+        if (catchUp.isNotEmpty() && next.accountMarker != null && localOwner() == next.accountMarker && notificationsAllowed()) {
+            val jobsById = jobs.associateBy { it.id }
+            val due = catchUp.mapNotNull { slot ->
+                val job = jobsById[slot.key.jobId] ?: return@mapNotNull null
+                if (planner.canDeliver(next.settings, job, slot)) DueReminder(slot, job) else null
+            }.sortedBy { it.slot.deadline }
+            // 先保存待投递档位，通知权限恢复或中途失败后还能在下次刷新时补发。
+            postAndMark(settled, due)
+        }
     }
 
     private suspend fun finishCancellation(state: ReminderState, runningWork: String?): ReminderState {
@@ -116,9 +129,22 @@ internal class ReminderCoordinator(
         if (clock.nowMillis() < slot.triggerAt) return@withLock false
         val settings = if (isDebug) state.settings.copy(offsets = DEBUG_OFFSETS) else state.settings
         if (!planner.canDeliver(settings, job, slot) || !notificationsAllowed()) return@withLock true
-        withContext(NonCancellable) {
-            if (notify(slot, job)) saveState(state.copy(slots = state.slots.map { if (it == slot) it.copy(delivered = true) else it }))
-        }
+        val jobsById = jobs.associateBy { it.id }
+        val batch = state.slots.asSequence()
+            .filter { it.triggerAt == slot.triggerAt }
+            .mapNotNull { candidate ->
+                val candidateJob = jobsById[candidate.key.jobId] ?: return@mapNotNull null
+                if (planner.canDeliver(settings, candidateJob, candidate)) DueReminder(candidate, candidateJob) else null
+            }
+            .sortedWith(compareBy({ it.slot.deadline }, { it.job.id }))
+            .toList()
+        withContext(NonCancellable) { postAndMark(state, batch) }
         true
+    }
+
+    private suspend fun postAndMark(state: ReminderState, batch: List<DueReminder>) {
+        if (batch.isEmpty() || !notify(batch)) return
+        val delivered = batch.map { it.slot }.toSet()
+        saveState(state.copy(slots = state.slots.map { if (it in delivered) it.copy(delivered = true) else it }))
     }
 }

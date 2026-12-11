@@ -44,11 +44,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.homeworkreminder.data.HomeworkCache
 import com.example.homeworkreminder.data.InboxNotice
+import com.example.homeworkreminder.data.courseActivitiesUrl
+import com.example.homeworkreminder.data.noticeDetail
 import com.example.homeworkreminder.data.TestMode
 import com.example.homeworkreminder.data.demoInbox
+import com.example.homeworkreminder.data.demoInboxWithReadKeys
 import com.example.homeworkreminder.data.SubmittedMark
 import com.example.homeworkreminder.data.SubmittedMarks
 import com.example.homeworkreminder.ui.SubmitSuccessSignal
@@ -71,28 +76,46 @@ import com.example.homeworkreminder.net.HomeworkDetails
 import com.example.homeworkreminder.ui.HomeworkWebActivity
 import com.example.homeworkreminder.ui.NavDiag
 import com.example.homeworkreminder.net.currentAccount
+import com.example.homeworkreminder.net.nextPollDelayMillis
 import com.example.homeworkreminder.reminder.isReminderJobId
 import com.example.homeworkreminder.reminder.EXTRA_REMINDER_JOB
 import com.example.homeworkreminder.reminder.EXTRA_NOTICE_OWNER
+import com.example.homeworkreminder.reminder.EXTRA_NOTICE_COURSE_URL
+import com.example.homeworkreminder.reminder.EXTRA_OPEN_HOMEWORK
 import com.example.homeworkreminder.reminder.ReminderRuntime
 import com.example.homeworkreminder.ui.HomeworkScreen
 import com.example.homeworkreminder.ui.InAppReminderDialogue
 import com.example.homeworkreminder.ui.LoginActivity
 import com.example.homeworkreminder.ui.MineScreen
+import com.example.homeworkreminder.ui.NoticeDetailScreen
 import com.example.homeworkreminder.ui.NoticeInboxScreen
 import com.example.homeworkreminder.ui.ScheduleScreen
 import com.example.homeworkreminder.ui.SubmitSuccessOverlay
 import com.example.homeworkreminder.ui.shouldAutoSyncOnLaunch
+import com.example.homeworkreminder.widget.ACTION_WIDGET_HOMEWORK
+import com.example.homeworkreminder.widget.ACTION_WIDGET_NOTICES
+import com.example.homeworkreminder.widget.ACTION_WIDGET_SCHEDULE
+import com.example.homeworkreminder.widget.WidgetRefresh
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 
 private var autoSyncedOnLaunch = false
 private var expiredLaunchAccount: String? = null
+
+private class TabRequest(val tab: Int)
 
 class MainActivity : ComponentActivity() {
     private var autoSyncOnLaunch by mutableStateOf(true)
@@ -120,11 +143,14 @@ class MainActivity : ComponentActivity() {
     private lateinit var reminders: ReminderRuntime
     private var reminderTarget by mutableStateOf<String?>(null)
     private var inboxOpen by mutableStateOf(false)
-    private var inboxIntentCount by mutableStateOf(0)
+    // 当前正在看的通知详情；存在时压过收件箱列表显示。
+    private var inboxDetail by mutableStateOf<InboxNotice?>(null)
+    private var tabRequest by mutableStateOf<TabRequest?>(null)
     private var inboxNotices by mutableStateOf<List<InboxNotice>>(emptyList())
     private var demoNotices by mutableStateOf(demoInbox)
     private var noticeStatus by mutableStateOf<String?>(null)
     private var noticeSyncing by mutableStateOf(false)
+    private var noticeAlertsEnabled by mutableStateOf(true)
     private var noticeJob: Job? = null
     @Volatile private var noticeGeneration = 0
     private var noticeLoadRevision = 0
@@ -150,6 +176,7 @@ class MainActivity : ComponentActivity() {
             syncDiagnostic = null
             error = null
             if (inboxOpen) reloadNoticeInbox()
+            refreshAccountWidgets()
             refreshReminders()
         }
     }
@@ -162,6 +189,7 @@ class MainActivity : ComponentActivity() {
         autoSyncOnLaunch = prefs.autoSyncOnLaunch()
         motionEnabled = prefs.motionEnabled()
         homeworkDotEnabled = prefs.homeworkDotEnabled()
+        noticeAlertsEnabled = prefs.noticeAlertsEnabled()
         reminders = ReminderRuntime.get(this)
         homeworkSync = HomeworkSync(
             prefs::homeworkCache, { SubmittedMarks(prefs, it).all() },
@@ -181,9 +209,9 @@ class MainActivity : ComponentActivity() {
         cacheAccountUnconfirmed = account == null && snapshot != null
         inboxOpen = savedInstanceState?.getBoolean("notice.inbox.open") == true
         val demoRead = savedInstanceState?.getStringArrayList("notice.demo.read").orEmpty()
-        demoNotices = demoInbox.map { it.copy(isRead = it.isRead || it.notice.key in demoRead) }
+        if (TestMode.demoMode) demoNotices = demoInboxWithReadKeys(prefs.demoNoticeReadKeys() + demoRead)
         if (inboxOpen) reloadNoticeInbox()
-        receiveReminder(intent)
+        receiveNavigation(intent)
         setContent {
             HomeworkTheme(motionEnabled = motionEnabled) {
                 LaunchedEffect(Unit) {
@@ -191,10 +219,14 @@ class MainActivity : ComponentActivity() {
                     autoSyncHomeworkOnLaunch()
                 }
                 InAppReminderHost()
+                NoticePolling()
                 Surface(Modifier.fillMaxSize()) {
-                    AppRoot(reminderTarget, inboxIntentCount, scheduleEditing, { scheduleEditing = it }, dot = { openList ->
+                    AppRoot(reminderTarget, tabRequest, scheduleEditing, { scheduleEditing = it }, onLeaveHomework = {
+                        // 只清详情不清列表：从课表/我的回来还应该停在收件箱列表。
+                        inboxDetail = null
+                    }, dot = { openList ->
                         HomeworkDotHost {
-                            inboxOpen = false
+                            closeNoticeInbox()
                             openList()
                         }
                     }, overlay = {
@@ -202,6 +234,7 @@ class MainActivity : ComponentActivity() {
                     }, mine = { modifier ->
                         MineScreen(
                             reminders, reminderError, modifier, signedIn, loginExpired, ::login,
+                            resumed = resumed,
                             accountUid = account, accountBusy = syncing || clearingReminderAccount,
                             onAddAccount = ::addAccount, onSwitchAccount = ::switchAccount,
                             onLogout = { done -> logout(); done() }, homeworkDotEnabled = homeworkDotEnabled,
@@ -218,6 +251,15 @@ class MainActivity : ComponentActivity() {
                             onMotionEnabledChange = { enabled ->
                                 if (prefs.setMotionEnabled(enabled)) motionEnabled = enabled
                                 else toast("未能保存动效设置，请重试。")
+                            },
+                            noticeAlertsEnabled = noticeAlertsEnabled,
+                            onNoticeAlertsEnabledChange = { enabled ->
+                                if (prefs.setNoticeAlertsEnabled(enabled)) noticeAlertsEnabled = enabled
+                                else toast("未能保存通知提醒设置，请重试。")
+                            },
+                            onOpenNotices = {
+                                tabRequest = TabRequest(0)
+                                openNoticeInbox()
                             },
                         )
                     }, schedule = { modifier, onImmersive ->
@@ -238,11 +280,27 @@ class MainActivity : ComponentActivity() {
                                     !signedIn -> "登录学习通后可同步通知"
                                     else -> null
                                 }
-                                NoticeInboxScreen(
-                                    if (demo) demoNotices else inboxNotices, status, noticeSyncing,
-                                    onBack = { inboxOpen = false },
+                                // 详情页优先展示：它属于收件箱里的一条，但不再依赖网页。
+                                val opened = inboxDetail
+                                val source = if (demo) demoNotices else inboxNotices
+                                if (opened != null) {
+                                    val current = source.firstOrNull { it.sourceId == opened.sourceId &&
+                                        it.notice.key == opened.notice.key } ?: opened
+                                    val detail = noticeDetail(current.notice, current.sourceName,
+                                        nowMillis = System.currentTimeMillis(),
+                                        // 快照里的开始时间必须传进来，否则详情页会谎报「未公布」。
+                                        startMillis = current.notice.startTimeMillis)
+                                    NoticeDetailScreen(
+                                        detail,
+                                        onBack = { inboxDetail = null },
+                                        onOpenCourse = detail.courseUrl?.let { { openNoticeCourse(current) } },
+                                        modifier = modifier,
+                                    )
+                                } else NoticeInboxScreen(
+                                    source, status, noticeSyncing,
+                                    onBack = { closeNoticeInbox() },
                                     onRefresh = if (available && signedIn && !clearingReminderAccount) ::syncNoticeInbox else null,
-                                    onRead = ::markNoticeRead,
+                                    onRead = ::openNotice,
                                     modifier = modifier,
                                 )
                             } else {
@@ -301,6 +359,7 @@ class MainActivity : ComponentActivity() {
                     details?.targetsFor(snapshot)?.get(entryId).orEmpty(),
                     details?.answerFor(snapshot, entryId).orEmpty(),
                 ))) {
+                WidgetRefresh.homework(this)
                 syncHomework()
             } else NavDiag.event("SUBMITTED_MARK_WRITE_FAILED")
         }
@@ -459,29 +518,60 @@ class MainActivity : ComponentActivity() {
         showingCache = snapshot != null
         cacheAccountUnconfirmed = live == null && snapshot != null
         if (inboxOpen) reloadNoticeInbox()
+        refreshAccountWidgets()
+    }
+
+    private fun refreshAccountWidgets() {
+        WidgetRefresh.homework(this)
+        WidgetRefresh.notices(this)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        receiveReminder(intent)
+        receiveNavigation(intent)
+    }
+
+    private fun receiveNavigation(intent: Intent) {
+        when (intent.action) {
+            ACTION_WIDGET_SCHEDULE, ACTION_WIDGET_HOMEWORK, ACTION_WIDGET_NOTICES -> {
+                val destination = intent.action
+                intent.action = null
+                suppressInApp = true
+                inAppBatch = emptyList()
+                reminderTarget = null
+                tabRequest = TabRequest(if (destination == ACTION_WIDGET_SCHEDULE) 1 else 0)
+                if (destination == ACTION_WIDGET_NOTICES) openNoticeInbox() else closeNoticeInbox()
+            }
+            else -> receiveReminder(intent)
+        }
     }
 
     private fun receiveReminder(intent: Intent) {
         val noticeOwner = intent.getStringExtra(EXTRA_NOTICE_OWNER)
         if (noticeOwner != null) {
             intent.removeExtra(EXTRA_NOTICE_OWNER)
+            val courseUrl = intent.getStringExtra(EXTRA_NOTICE_COURSE_URL)
+            intent.removeExtra(EXTRA_NOTICE_COURSE_URL)
             if (account?.let(HomeworkCache::ownerKey) == noticeOwner && currentAccount() == account) {
                 suppressInApp = true
                 inAppBatch = emptyList()
                 reminderTarget = null
-                inboxIntentCount++
+                tabRequest = TabRequest(0)
                 openNoticeInbox()
             }
+        }
+        if (intent.getBooleanExtra(EXTRA_OPEN_HOMEWORK, false)) {
+            intent.removeExtra(EXTRA_OPEN_HOMEWORK)
+            closeNoticeInbox()
+            suppressInApp = true
+            inAppBatch = emptyList()
+            reminderTarget = null
+            tabRequest = TabRequest(0)
         }
         val target = intent.getStringExtra(EXTRA_REMINDER_JOB) ?: return
         intent.removeExtra(EXTRA_REMINDER_JOB)
         if (isReminderJobId(target)) {
-            inboxOpen = false
+            closeNoticeInbox()
             suppressInApp = true
             inAppBatch = emptyList()
             reminderTarget = target
@@ -489,8 +579,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openNoticeInbox() {
+        // 外部入口（系统通知、小组件）应该落在列表，不从上次看过的详情接着显示。
+        inboxDetail = null
         inboxOpen = true
         reloadNoticeInbox()
+    }
+
+    /** 退出收件箱时一并丢掉详情，防止下次进入时残留上一条的内容。 */
+    private fun closeNoticeInbox() {
+        inboxOpen = false
+        inboxDetail = null
     }
 
     private fun cancelNoticeSync() {
@@ -504,6 +602,8 @@ class MainActivity : ComponentActivity() {
     private fun resetNoticeAccount() {
         cancelNoticeSync()
         inboxNotices = emptyList()
+        // 切账号/退出后旧账号的详情必须一并丢掉，否则 ?: opened 会继续展示别人的通知。
+        inboxDetail = null
     }
 
     private fun noticeSession(owner: String, generation: Int): () -> Boolean =
@@ -519,11 +619,34 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun openNotice(entry: InboxNotice) {
+        if (clearingReminderAccount) return
+        // 先记下详情再从列表里进，读完返回还能回到原位置。
+        inboxDetail = entry
+        if (!entry.isRead) markNoticeRead(entry)
+    }
+
+    /** 详情页底部的「去学习通」出口；只有拿到可用课程页时才显示。 */
+    private fun openNoticeCourse(entry: InboxNotice) {
+        if (clearingReminderAccount) return
+        val owner = account ?: return
+        val url = entry.notice.courseActivitiesUrl() ?: return
+        // 已读通知仍可重开课程页，且必须使用当前账号的会话。
+        HomeworkWebActivity.openCourseActivities(this, url, noticeSession(owner, noticeGeneration))
+    }
+
     private fun markNoticeRead(entry: InboxNotice) {
         if (clearingReminderAccount) return
         val owner = account
         if (owner == null && TestMode.demoMode) {
-            demoNotices = demoNotices.map { if (it == entry) it.copy(isRead = true) else it }
+            lifecycleScope.launch {
+                val prefs = Prefs.get(this@MainActivity)
+                val saved = withContext(Dispatchers.IO) { prefs.markDemoNoticeRead(entry.notice.key) }
+                if (saved) {
+                    demoNotices = demoNotices.map { if (it == entry) it.copy(isRead = true) else it }
+                    WidgetRefresh.notices(this@MainActivity)
+                } else toast("未能标记已读，请重试。")
+            }
             return
         }
         if (owner == null) return
@@ -536,7 +659,34 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun syncNoticeInbox() {
+    @Composable
+    private fun NoticePolling() {
+        LaunchedEffect(account, signedIn, clearingReminderAccount, noticeAlertsEnabled) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                reminders.states.map { it.settings.enabled }.distinctUntilChanged()
+                    .catch { failure -> if (failure !is IOException) throw failure }
+                    .collectLatest { remindersOn ->
+                        val interval = nextPollDelayMillis(
+                            hasEnabledSources = reminders.noticeInbox.hasEphemeralSources,
+                            signedIn = signedIn && !clearingReminderAccount,
+                            remindersOn = remindersOn,
+                            noticeAppEnabled = noticeAlertsEnabled,
+                        ) ?: return@collectLatest
+                        // 轮询发起的请求随前台生命周期取消，手动刷新仍走原有流程。
+                        coroutineScope {
+                            while (isActive) {
+                                delay(interval)
+                                syncNoticeInbox(this)
+                            }
+                        }
+                    }
+            }
+        }
+    }
+
+    private fun syncNoticeInbox() = syncNoticeInbox(lifecycleScope)
+
+    private fun syncNoticeInbox(scope: CoroutineScope) {
         if (!reminders.noticeInbox.hasEnabledSources || !signedIn || clearingReminderAccount || noticeSyncing) return
         val owner = account ?: return
         val generation = noticeGeneration
@@ -544,9 +694,9 @@ class MainActivity : ComponentActivity() {
         val api = ChaoxingApi.forAndroid(WebSettings.getDefaultUserAgent(this), stillCurrent = stillCurrent)
         noticeSyncing = true
         noticeStatus = null
-        noticeJob = lifecycleScope.launch {
+        noticeJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                val result = withContext(Dispatchers.IO) { reminders.noticeInbox.refresh(owner, api, stillCurrent) }
+                val result = withContext(Dispatchers.IO) { reminders.noticeInbox.refresh(owner, api, stillCurrent = stillCurrent) }
                 if (!stillCurrent()) return@launch
                 noticeStatus = when (result) {
                     NoticeSync.Result.AlreadyRunning -> "上一次通知同步仍在结束，请稍后重试。"
@@ -624,6 +774,7 @@ class MainActivity : ComponentActivity() {
                         resetNoticeAccount()
                         signedIn = false
                         loginExpired = owner != null
+                        refreshAccountWidgets()
                     }
                     return@launch
                 }
@@ -678,6 +829,7 @@ class MainActivity : ComponentActivity() {
                 syncDiagnostic = null
                 error = null
                 inAppBatch = emptyList()
+                refreshAccountWidgets()
                 if (!cleaned || reminderError != null) toast("已退出登录，但部分本机记录未能清除。")
             } catch (_: RuntimeException) {
                 toast("未能完成退出登录，请重试。")
@@ -767,6 +919,7 @@ class MainActivity : ComponentActivity() {
                         details = result.details
                         showingCache = false
                         cacheAccountUnconfirmed = false
+                        WidgetRefresh.homework(this@MainActivity)
                         refreshReminders()
                         syncNoticeInbox()
                         val request = detailRequest
@@ -836,9 +989,11 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun AppRoot(
     reminderTarget: String?,
-    inboxIntentCount: Int,
+    tabRequest: TabRequest?,
     immersive: Boolean,
     onImmersiveChange: (Boolean) -> Unit,
+    /** 离开作业页时清掉通知详情，免得下次回来还指着上次那条。 */
+    onLeaveHomework: () -> Unit,
     dot: @Composable (() -> Unit) -> Unit,
     overlay: @Composable () -> Unit,
     mine: @Composable (Modifier) -> Unit,
@@ -854,10 +1009,10 @@ private fun AppRoot(
             tab = 0
         }
     }
-    LaunchedEffect(inboxIntentCount) {
-        if (inboxIntentCount > 0) {
+    LaunchedEffect(tabRequest) {
+        if (tabRequest != null) {
             onImmersiveChange(false)
-            tab = 0
+            tab = tabRequest.tab
         }
     }
     LaunchedEffect(tab) { if (tab != 1) onImmersiveChange(false) }
@@ -873,7 +1028,11 @@ private fun AppRoot(
                         "我的" to Icons.Outlined.Person).forEachIndexed { index, (label, icon) ->
                         NavigationBarItem(
                             selected = tab == index,
-                            onClick = { tab = index },
+                            onClick = {
+                                // 离开作业页就把详情收掉，下次回来应该看到列表而不是上次那条。
+                                if (tab != index) onLeaveHomework()
+                                tab = index
+                            },
                             icon = { Icon(icon, contentDescription = null) },
                             label = { Text(label) },
                             colors = NavigationBarItemDefaults.colors(

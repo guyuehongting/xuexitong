@@ -106,10 +106,20 @@ internal fun ScheduleGrid(
     var detail by remember(review, week, active) { mutableStateOf<List<ScheduleRecord>>(emptyList()) }
     if (detail.isNotEmpty()) CourseDetails(detail, week) { detail = emptyList() }
     val scroll = rememberScrollState()
-    LaunchedEffect(review, week) { scroll.scrollTo(0) }
+    // 仅切换周次时回到顶部。
+    var shownWeek by remember { mutableStateOf(week) }
+    LaunchedEffect(week) {
+        if (week != shownWeek) {
+            scroll.scrollTo(0)
+            shownWeek = week
+        }
+    }
     val measurer = rememberTextMeasurer()
-    fun widthOf(text: String, style: TextStyle): Dp = with(density) {
-        measurer.measure(text, style, maxLines = 1, softWrap = false).size.width.toDp()
+    // 文字宽度缓存：原来每次重组都重测约 30 次（时间轴 22 次 + 表头 14 次），
+    // 而 text/style 在切换周内根本不变，反复测纯属浪费。
+    val widthCache = remember(measurer, density) { mutableMapOf<Pair<String, TextStyle>, Dp>() }
+    fun widthOf(text: String, style: TextStyle): Dp = widthCache.getOrPut(text to style) {
+        with(density) { measurer.measure(text, style, maxLines = 1, softWrap = false).size.width.toDp() }
     }
     val count = SchoolPeriods.count
     val header = 33.dp * scale.coerceAtLeast(1f)
@@ -128,6 +138,8 @@ internal fun ScheduleGrid(
         ).size.height.toDp()
     }
     val editByCell = remember(cellEdits) { cellEdits.associateBy { it.day to it.period } }
+    // 每周只算一次的分组结果：切周时不再对每列重跑 filter + sortedBy。
+    val byDay = remember(active, count) { dayRecordIndex(active, count) }
     // 单格字号：按坐标读取（8–16sp），null 自动；内容与该格课程对不上时不用它的字号
     fun sizesAt(record: ScheduleRecord, day: Int, period: Int): Pair<Int?, Int?> {
         val edit = editByCell[day to period] ?: return null to null
@@ -203,18 +215,17 @@ internal fun ScheduleGrid(
                     }
                     repeat(7) { index ->
                         val day = index + 1
-                        val records = active
-                            .filter { it.day == day && it.from in 1..count && it.to in it.from..count }
-                            .sortedBy { it.from }
+                        // 分组已在外面一次性算好，这里直接取；不再每列重新 filter + sortedBy。
+                        val records = byDay[day].orEmpty()
                         // 逐节算内容签名：同一格有 2 门及以上课 → 签名列表 >1，属于真正重叠，不会被合并
-                        val keysAt = HashMap<Int, List<CellKey>>()
-                        val recordsByCell = HashMap<Int, List<ScheduleRecord>>()
+                        val keysAt = HashMap<Int, List<CellKey>>(count)
+                        // 每节包含哪些课：一次性按节展开，替代 11 次 records.filter。
+                        val recordsByCell = remember(records, count) { cellOccupancy(records, count) }
                         for (period in 1..count) {
-                            val covering = records.filter { period in it.from..it.to }
+                            val covering = recordsByCell[period].orEmpty()
                             if (covering.isEmpty()) continue
                             keysAt[period] = covering.map { keyAt(it, day, period) }
                                 .sortedWith(compareBy({ it.name }, { it.room }, { it.teacher }, { it.titleSizeSp }, { it.roomSizeSp }))
-                            recordsByCell[period] = covering
                         }
                         val runs = if (editing) {
                             splitCells(count) { keysAt[it].orEmpty() }
@@ -384,7 +395,7 @@ private fun CourseTile(
         constraints = Constraints(maxWidth = textWidthPx),
     )
 
-    val (fit, titleLines) = remember(title, room, textWidthPx, innerHeightPx, titleSizeSp, roomSizeSp, textScale, compact, expandedTitle, density, measurer) {
+    val (fit, titleLines) = remember(title, room, textWidthPx, innerHeightPx, titleSizeSp, roomSizeSp, textScale, compact, expandedTitle) {
         fun fitWithTitleLines(lines: Int) = fitCellText(
             available = innerHeightPx,
             gap = gapPx,

@@ -3,6 +3,7 @@ package com.example.homeworkreminder.reminder
 import android.Manifest
 import android.app.AlarmManager
 import android.app.Application
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -11,31 +12,37 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
+import android.os.Bundle
 import androidx.core.content.ContextCompat
 import androidx.work.WorkManager
 import androidx.work.await
 import com.example.homeworkreminder.MainActivity
 import com.example.homeworkreminder.data.HomeworkCache
 import com.example.homeworkreminder.data.InboxNotice
+import com.example.homeworkreminder.data.courseActivitiesUrl
+import com.example.homeworkreminder.data.discoveredCourseGroups
+import com.example.homeworkreminder.data.discoveredNoticeTag
 import com.example.homeworkreminder.data.Prefs
 import com.example.homeworkreminder.data.TestMode
 import com.example.homeworkreminder.net.currentAccount
+import com.example.homeworkreminder.net.CourseActivitySource
 import com.example.homeworkreminder.net.NoticeSync
 import com.example.homeworkreminder.net.noticeSources
+import com.example.homeworkreminder.widget.WidgetRefresh
 import kotlinx.coroutines.CancellationException
 import java.io.IOException
 
 internal const val EXTRA_REMINDER_JOB = "reminder.job"
+internal const val EXTRA_OPEN_HOMEWORK = "reminder.open_homework"
 internal const val EXTRA_NOTICE_OWNER = "notice.owner"
+internal const val EXTRA_NOTICE_COURSE_URL = "notice.courseUrl"
 internal const val EXTRA_OFFSET = "reminder.offset"
 internal const val EXTRA_DEADLINE = "reminder.deadline"
 internal const val REMINDER_WORK_TAG = "deadline-reminders"
-private const val EARLY_CHANNEL = "deadline_early"
-private const val URGENT_CHANNEL = "deadline_urgent"
-private const val DISCOVERED_CHANNEL = "sync_discovered"
 private const val DISCOVERED_TAG_PREFIX = "notice:"
+private const val DEADLINE_BATCH_TAG_PREFIX = "deadline-batch:"
+private const val EXTRA_BATCH_JOBS = "reminder.batch_jobs"
+private const val EXTRA_LIVE_JOB_TITLE = "reminder.live_job_title"
 
 internal class ReminderRuntime private constructor(private val context: Application) {
     private val clock = Clock(System::currentTimeMillis)
@@ -43,7 +50,9 @@ internal class ReminderRuntime private constructor(private val context: Applicat
     private val alarms = context.getSystemService(AlarmManager::class.java)
     private val work by lazy { WorkManager.getInstance(context) }
     private val notifications = context.getSystemService(NotificationManager::class.java)
+    private val statusProvider = AndroidBackgroundStatusProvider(context)
     private val prefs = Prefs.get(context)
+    private val notificationLock = Any()
     val states get() = store.states
     val inAppSettings get() = store.inAppSettings
 
@@ -53,14 +62,16 @@ internal class ReminderRuntime private constructor(private val context: Applicat
     suspend fun claimInApp(cache: HomeworkCache, owner: String, eligible: () -> Boolean) =
         reminderOperation { store.claimInApp(cache, owner, clock, eligible) }
 
-    fun notificationsAllowed(): Boolean = NotificationManagerCompat.from(context).areNotificationsEnabled()
+    fun notificationsAllowed(): Boolean = statusProvider.notificationsAllowed()
+    fun canScheduleExactAlarms(): Boolean = statusProvider.exactAlarmsAllowed()
+    fun backgroundReadiness() = checkBackgroundReadiness(statusProvider)
+    fun liveUpdateEnabled() = prefs.liveUpdateEnabled()
 
-    /**
-     * Android 12 起精确闹钟属于需要用户授权的特殊权限，被关掉时只能退到不精确的闹钟（可能晚几分钟）。
-     * 界面用它来决定要不要提示用户去开。
-     */
-    fun canScheduleExactAlarms(): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarms.canScheduleExactAlarms()
+    fun setLiveUpdateEnabled(enabled: Boolean): Boolean = synchronized(notificationLock) {
+        if (!prefs.setLiveUpdateEnabled(enabled)) return@synchronized false
+        if (!enabled) downgradeLiveNotifications()
+        true
+    }
 
     private fun localOwner() = currentAccount()?.let(HomeworkCache::ownerKey)
 
@@ -75,16 +86,23 @@ internal class ReminderRuntime private constructor(private val context: Applicat
             cancelAlarm(slot)
             runCatching { work.cancelUniqueWork(slot.workName).await() }
         },
-        cancelNotification = { notifications.cancel(reminderNotificationId(it), 0) },
+        cancelNotification = ::cancelDeadlineNotification,
         enqueue = ::schedule,
         notificationsAllowed = ::canPostNotifications,
         notify = ::postNotification,
         notifyDiscovered = ::postDiscovered,
         clearDiscoveredExcept = ::clearDiscoveredExcept,
+        noticeAlertsEnabled = prefs::noticeAlertsEnabled,
+        clearOrphanedDeadlineBatches = ::clearOrphanedDeadlineBatches,
     )
 
     val noticeInbox = NoticeSync(
-        noticeSources, prefs::noticeSnapshot, prefs::saveNoticeSnapshot,
+        noticeSources, prefs::noticeSnapshot,
+        save = { owner, source, snapshot, current ->
+            prefs.saveNoticeSnapshot(owner, source, snapshot, current).also { saved ->
+                if (saved) WidgetRefresh.notices(context)
+            }
+        },
         deliver = { owner, notices, current ->
             reminderOperation { coordinator.deliverDiscovered(owner, notices, current) }
         },
@@ -153,78 +171,139 @@ internal class ReminderRuntime private constructor(private val context: Applicat
         (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
 
-    private fun postNotification(slot: ReminderSlot, job: ReminderJob): Boolean {
-        val key = slot.key
+    private fun postNotification(batch: List<DueReminder>): Boolean = synchronized(notificationLock) {
+        val now = clock.nowMillis()
+        val active = batch.filter { it.slot.deadline > now }
+        if (active.isEmpty()) return@synchronized false
         createChannels()
-        val urgent = if (job.id == DEBUG_JOB_ID) key.offsetMinutes == DEBUG_OFFSETS.min() else key.offsetMinutes <= 60
+        val (first, job) = active.first()
+        val remaining = first.deadline - now
+        val single = active.size == 1
+        val channel = reminderChannel(remaining)
+        val tag = if (single) reminderNotificationId(first.key) else "$DEADLINE_BATCH_TAG_PREFIX${first.workName}"
         val open = Intent(context, MainActivity::class.java)
-            .setData(identity(key, "open"))
+            .setData(Uri.Builder().scheme("homeworkreminder").authority("open").appendPath(tag).build())
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            .putExtra(EXTRA_REMINDER_JOB, job.id)
-        val remainingMillis = slot.deadline - clock.nowMillis()
-        if (remainingMillis <= 0) return false
-        val remaining = if (remainingMillis < MINUTE_MS) "不到 1 分钟"
-            else formatOffset(((remainingMillis + MINUTE_MS - 1) / MINUTE_MS).toInt())
-        val body = "${job.title} 还剩 $remaining"
-        val notification = notificationBuilder(if (urgent) URGENT_CHANNEL else EARLY_CHANNEL, open,
-            "【${job.course}】作业即将截止", body).build()
-        notifications.notify(reminderNotificationId(key), 0, notification)
-        return true
+        if (single) open.putExtra(EXTRA_REMINDER_JOB, job.id) else open.putExtra(EXTRA_OPEN_HOMEWORK, true)
+        val liveEnabled = liveUpdateEnabled()
+        val live = liveDeadline(liveEnabled, liveEnabled && channel == ReminderChannel.URGENT &&
+            single && statusProvider.supportsLiveUpdates() && statusProvider.canPostPromotedNotifications(),
+            now, first.deadline.takeIf { single })
+        val title = if (single) "【${job.course}】作业即将截止" else "${active.size} 项作业即将截止"
+        val lines = if (single) {
+            listOf(if (live != null) job.title else deadlineText(job.title, remaining))
+        } else active.map { (slot, item) -> deadlineText("${item.course} · ${item.title}", slot.deadline - now) }
+        val extras = Bundle().apply {
+            if (!single) putStringArrayList(EXTRA_BATCH_JOBS, ArrayList(active.map { it.job.id }))
+            if (live != null) putString(EXTRA_LIVE_JOB_TITLE, job.title)
+        }
+        notifications.notify(tag, 0, buildReminderNotification(context, channel, tap(open), title,
+            notificationStyle(lines), extras, now, live))
+        if (!single) active.forEach { notifications.cancel(reminderNotificationId(it.slot.key), 0) }
+        true
     }
 
-    private fun postDiscovered(owner: String, entry: InboxNotice, stillCurrent: () -> Boolean) {
-        notifications.createNotificationChannel(
-            NotificationChannel(DISCOVERED_CHANNEL, "同步发现", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "同步收件箱时发现的考试和其他通知"
-            },
-        )
-        val tag = "$DISCOVERED_TAG_PREFIX$owner:${entry.sourceId}:${entry.notice.key}"
-        val open = Intent(context, MainActivity::class.java)
-            .setData(Uri.Builder().scheme("homeworkreminder").authority("notice")
-                .appendPath(owner).appendPath(entry.sourceId).appendPath(entry.notice.key).build())
-            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            .putExtra(EXTRA_NOTICE_OWNER, owner)
-        val body = "${entry.notice.course} · ${entry.notice.title}"
-        val notification = notificationBuilder(DISCOVERED_CHANNEL, open, "同步发现 · ${entry.sourceName}", body).build()
-        if (!stillCurrent()) return
-        notifications.notify(tag, 0, notification)
-        if (!stillCurrent()) notifications.cancel(tag, 0)
-    }
-
-    private fun clearDiscoveredExcept(owner: String?) {
-        val keepPrefix = owner?.let { "$DISCOVERED_TAG_PREFIX$it:" }
-        for (notification in notifications.activeNotifications) {
-            val tag = notification.tag ?: continue
-            if (tag.startsWith(DISCOVERED_TAG_PREFIX) && (keepPrefix == null || !tag.startsWith(keepPrefix))) {
-                notifications.cancel(tag, notification.id)
+    private fun postDiscovered(owner: String, entries: List<InboxNotice>, stillCurrent: () -> Boolean) {
+        createChannels()
+        synchronized(notificationLock) {
+            val postedTags = mutableListOf<String>()
+            try {
+                for ((group, activities) in discoveredCourseGroups(entries)) {
+                    if (!stillCurrent()) break
+                    val first = activities.first()
+                    val open = Intent(context, MainActivity::class.java)
+                        .setData(Uri.Builder().scheme("homeworkreminder").authority("notice")
+                            .appendPath(owner).appendPath(group).build())
+                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        .putExtra(EXTRA_NOTICE_OWNER, owner)
+                        .putExtra(EXTRA_NOTICE_COURSE_URL, first.notice.courseActivitiesUrl())
+                    val title = first.notice.course.ifBlank { first.sourceName }
+                    val lines = activities.map { entry ->
+                        listOfNotNull(entry.notice.title, entry.notice.timeLabel).joinToString(" · ")
+                    }
+                    val notification = buildReminderNotification(context, ReminderChannel.GENERAL, tap(open), title,
+                        notificationStyle(lines), Bundle(), clock.nowMillis())
+                    // 固定分组 tag 让同班新通知覆盖旧通知，同时保留其他班级的通知。
+                    val tag = discoveredNoticeTag(owner, group)
+                    notifications.notify(tag, 0, notification)
+                    postedTags += tag
+                }
+            } finally {
+                // 整批发完再核对账号，切换时撤掉本批所有已发通知。
+                if (!stillCurrent()) postedTags.forEach { notifications.cancel(it, 0) }
             }
         }
     }
 
-    private fun notificationBuilder(channel: String, open: Intent, title: String, body: String): NotificationCompat.Builder {
-        val tap = PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        return NotificationCompat.Builder(context, channel)
-            .setSmallIcon(android.R.drawable.ic_popup_reminder)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setOnlyAlertOnce(true).setAutoCancel(true).setContentIntent(tap)
+    private fun clearOrphanedDeadlineBatches(activeJobIds: Set<String>) = synchronized(notificationLock) {
+        for (active in notifications.activeNotifications) {
+            if (active.tag?.startsWith(DEADLINE_BATCH_TAG_PREFIX) != true) continue
+            val jobIds = active.notification.extras.getStringArrayList(EXTRA_BATCH_JOBS) ?: continue
+            // 没有取消记录的旧批次也要对账，仅在所有作业均脱离当前计划时撤掉。
+            if (jobIds.isNotEmpty() && jobIds.none { it in activeJobIds }) {
+                notifications.cancel(active.tag, active.id)
+            }
+        }
     }
+
+    private fun deadlineText(title: String, remaining: Long): String {
+        val label = if (remaining < MINUTE_MS) "不到 1 分钟"
+            else formatOffset(((remaining + MINUTE_MS - 1) / MINUTE_MS).toInt())
+        return "$title 还剩 $label"
+    }
+
+    private fun cancelDeadlineNotification(key: ReminderKey) = synchronized(notificationLock) {
+        notifications.cancel(reminderNotificationId(key), 0)
+        for (active in notifications.activeNotifications) {
+            if (active.tag?.startsWith(DEADLINE_BATCH_TAG_PREFIX) != true) continue
+            if (key.jobId in active.notification.extras.getStringArrayList(EXTRA_BATCH_JOBS).orEmpty()) {
+                notifications.cancel(active.tag, active.id)
+            }
+        }
+    }
+
+    private fun downgradeLiveNotifications() {
+        val now = clock.nowMillis()
+        for (active in notifications.activeNotifications) {
+            val notification = active.notification
+            val jobTitle = notification.extras.getString(EXTRA_LIVE_JOB_TITLE) ?: continue
+            val title = notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: continue
+            val remaining = notification.`when` - now
+            val contentIntent = notification.contentIntent
+            if (remaining <= 0 || contentIntent == null) {
+                notifications.cancel(active.tag, active.id)
+            } else {
+                notifications.notify(active.tag, active.id, buildReminderNotification(context, reminderChannel(remaining),
+                    contentIntent, title, NotificationStyle.BigText(deadlineText(jobTitle, remaining)), Bundle(), now))
+            }
+        }
+    }
+
+    private fun clearDiscoveredExcept(owner: String?) {
+        // 只保留当前账号的新分组通知，旧版来源级聚合通知也一并清理。
+        val keepPrefix = owner?.let { "$DISCOVERED_TAG_PREFIX$it:" }
+        notifications.activeNotifications
+            .filter { notification ->
+                val tag = notification.tag ?: return@filter false
+                tag.startsWith(DISCOVERED_TAG_PREFIX) && (keepPrefix == null || !tag.startsWith(keepPrefix) ||
+                    tag.removePrefix(keepPrefix).let { !it.startsWith("course:") && !it.startsWith("source:") })
+            }
+            .forEach { notifications.cancel(it.tag, it.id) }
+    }
+
+    private fun tap(open: Intent): PendingIntent =
+        PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
     private fun createChannels() {
         notifications.createNotificationChannels(listOf(
-            NotificationChannel(EARLY_CHANNEL, "提前提醒", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "距截止还有 1 小时以上时发出的提醒，档位由你在应用里设置"
+            NotificationChannel(ReminderChannel.GENERAL.id, "普通提醒", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "一般截止提醒和同步发现的通知"
             },
-            NotificationChannel(URGENT_CHANNEL, "临近提醒", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "距截止不到 1 小时时发出的提醒"
+            NotificationChannel(ReminderChannel.URGENT.id, "紧急提醒", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "距截止 2 小时以内的作业提醒"
             },
         ))
     }
-
-    private fun identity(key: ReminderKey, kind: String) = Uri.Builder().scheme("homeworkreminder").authority(kind)
-        .appendPath(key.jobId).appendPath(key.offsetMinutes.toString()).build()
 
     /**
      * 每一档提醒排一条精确闹钟。

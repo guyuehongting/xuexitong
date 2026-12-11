@@ -1,6 +1,7 @@
 package com.example.homeworkreminder.schedule
 
 import android.content.Context
+import com.example.homeworkreminder.widget.WidgetRefresh
 import java.time.LocalTime
 
 /**
@@ -22,6 +23,7 @@ internal object PeriodTimesStore {
         val editor = prefs(context).edit()
         if (rows == null) editor.remove(KEY) else editor.putString(KEY, encode(rows))
         editor.apply()
+        WidgetRefresh.schedule(context)
     }
 
     internal fun parse(raw: String): List<Pair<LocalTime, LocalTime>>? {

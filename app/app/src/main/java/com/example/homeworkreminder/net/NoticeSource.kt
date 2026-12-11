@@ -29,4 +29,4 @@ internal object GeneralNoticeSource : NoticeSource {
     override suspend fun fetch(api: ChaoxingApi): List<Notice> = throw UnrecognizedPage()
 }
 
-internal val noticeSources: List<NoticeSource> = listOf(ExamNoticeSource(), GeneralNoticeSource)
+internal val noticeSources: List<NoticeSource> = listOf(CourseActivitySource, ExamNoticeSource(), GeneralNoticeSource)

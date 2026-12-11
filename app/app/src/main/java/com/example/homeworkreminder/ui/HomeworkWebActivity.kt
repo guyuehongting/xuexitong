@@ -31,6 +31,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -38,7 +39,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 class HomeworkWebActivity : ComponentActivity() {
     companion object {
         private const val EXTRA_DETAIL = "homework_detail"
-        private data class PendingDetail(val target: String, val answer: String?, val stillCurrent: () -> Boolean, val preferAnswer: Boolean)
+        private data class PendingDetail(val target: String, val answer: String?, val stillCurrent: () -> Boolean, val preferAnswer: Boolean, val course: Boolean = false)
         private var pendingDetail: PendingDetail? = null
 
         /** @param answer 详情页自己给出的答题页地址；为空表示站点没提供，不提供入口。 */
@@ -52,7 +53,19 @@ class HomeworkWebActivity : ComponentActivity() {
 
         private fun open(context: Context, url: String, answer: String?, stillCurrent: () -> Boolean, preferAnswer: Boolean) {
             val target = HomeworkPage.mobileDetail(url) ?: return
-            pendingDetail = PendingDetail(target, HomeworkPage.verifiedPhoneAnswer(target, answer), stillCurrent, preferAnswer)
+            launch(context, PendingDetail(target, HomeworkPage.verifiedPhoneAnswer(target, answer), stillCurrent, preferAnswer))
+        }
+
+        internal fun openCourseActivities(context: Context, url: String, stillCurrent: () -> Boolean) {
+            // 共享 WebView 已允许学习通子域；单独校验课程入口，避免改变作业详情路由。
+            val target = url.toHttpUrlOrNull() ?: return
+            if (!stillCurrent() || !HomeworkPage.allowed(url) || target.host != "widget-course.chaoxing.com" ||
+                target.encodedPath != "/widget/weixin/stucourse/index") return
+            launch(context, PendingDetail(target.toString(), null, stillCurrent, preferAnswer = false, course = true))
+        }
+
+        private fun launch(context: Context, detail: PendingDetail) {
+            pendingDetail = detail
             try {
                 context.startActivity(Intent(context, HomeworkWebActivity::class.java).putExtra(EXTRA_DETAIL, true))
             } catch (error: RuntimeException) {
@@ -62,6 +75,7 @@ class HomeworkWebActivity : ComponentActivity() {
         }
     }
 
+    private var coursePage = false
     private lateinit var initialTarget: String
     private lateinit var detailTarget: String
     private var answerTarget: String? = null
@@ -112,6 +126,7 @@ class HomeworkWebActivity : ComponentActivity() {
             finish()
             return
         }
+        coursePage = current.course
         detailTarget = current.target
         initialTarget = com.example.homeworkreminder.DetailRecovery.firstPage(detailTarget, current.answer, current.preferAnswer)
         sessionGuard = current.stillCurrent
@@ -121,10 +136,15 @@ class HomeworkWebActivity : ComponentActivity() {
                 BackHandler { back() }
                 Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
-                        WebHeader("作业详情", ::finish)
+                        Row(
+                            Modifier.fillMaxWidth().padding(end = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.weight(1f)) { WebHeader(if (coursePage) "课程活动" else "作业详情", ::finish) }
+                            if (loading) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp)
+                        }
                         navigationNotice?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
-                        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        if (failed) TextButton(onClick = ::retry) { Text("重试：打开作业详情") }
+                        if (failed) TextButton(onClick = ::retry) { Text(if (coursePage) "重试：打开课程活动" else "重试：打开作业详情") }
                         if (!rendererGone) key(rendererFailures) {
                             AndroidView(factory = { createBrowser() }, modifier = Modifier.weight(1f).fillMaxWidth())
                         }
@@ -299,7 +319,7 @@ class HomeworkWebActivity : ComponentActivity() {
                 if (BuildConfig.DEBUG && !failed && HomeworkPage.routeLabel(url) == "PHONE_ANSWER") {
                     view.evaluateJavascript(probeScript, null)
                 }
-                // 主框架完成即收起进度条；SPA 改写历史时 url 可能与 view.url 不同。
+                // 主框架完成即收起加载圆环；SPA 改写历史时 url 可能与 view.url 不同。
                 loading = false
                 if (!failed && url == view.url && HomeworkPage.routeLabel(url) == "PHONE_ANSWER" &&
                     sessionGuard?.invoke() == true && submitObserverToken == null) {
@@ -308,7 +328,7 @@ class HomeworkWebActivity : ComponentActivity() {
                     submitObserverUrl = url
                     view.evaluateJavascript("($submitObserverScript)('${token}')", null)
                 }
-                if (!failed && url == detailTarget && url == view.url && sessionGuard?.invoke() == true) {
+                if (!coursePage && !failed && url == detailTarget && url == view.url && sessionGuard?.invoke() == true) {
                     val vx = url.toHttpUrlOrNull()?.queryParameterValues("vx")
                     NavDiag.event(if (vx == listOf("1")) "DETAIL_VX_ONE" else "DETAIL_VX_OTHER")
                     val target = answerTarget
@@ -392,7 +412,7 @@ class HomeworkWebActivity : ComponentActivity() {
         if (BuildConfig.DEBUG) Log.d("HomeworkWebNav", kind)
     }
 
-    private fun fail(kind: String = "LOAD_FAILED", notice: String = "作业详情加载失败，可重试或返回作业。") {
+    private fun fail(kind: String = "LOAD_FAILED", notice: String = if (coursePage) "课程活动加载失败，请重试。" else "作业详情加载失败，可重试或返回作业。") {
         NavDiag.event("FAIL_$kind")
         signal(kind, notice)
         failed = true

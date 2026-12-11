@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 半透明白底透出桌面，同时给深色文字留出对比度。 -->
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="24dp" />
+            <solid android:color="#C4FFFFFF" />
+        </shape>
+    </item>
+    <!-- 高光从顶部向下淡出，白色外框勾出受光的玻璃边缘。 -->
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="24dp" />
+            <gradient android:angle="270" android:startColor="#66FFFFFF" android:endColor="#00FFFFFF" />
+            <stroke android:width="1dp" android:color="#CCFFFFFF" />
+        </shape>
+    </item>
+    <!-- 内缩 1dp 的淡暗边与外框相邻，用明暗差表现玻璃厚度。 -->
+    <item android:left="1dp" android:top="1dp" android:right="1dp" android:bottom="1dp">
+        <shape android:shape="rectangle">
+            <corners android:radius="23dp" />
+            <stroke android:width="1dp" android:color="#120F172A" />
+        </shape>
+    </item>
+</layer-list>

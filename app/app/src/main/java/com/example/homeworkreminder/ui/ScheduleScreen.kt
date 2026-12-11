@@ -57,6 +57,7 @@ private const val EXTERNAL_STORAGE_PROVIDER = "com.android.externalstorage.docum
 private const val CELL_SEPARATOR = "\u0002"
 private const val FIELD_SEPARATOR = "\u0001"
 private const val SAVE_FAILED = "未能保存本周编辑，草稿已保留，请重试。"
+private const val WEEK_EDITS_READ_FAILED = "未能读取本周编辑，已保留当前显示。请重试。"
 
 /**
  * 串行写盘队列：后一次写等前一次写完再开始，避免快速连改时旧草稿覆盖新草稿。
@@ -168,8 +169,16 @@ fun ScheduleScreen(
     val selected = selectedScheduleSource(sources, selectedId)
     val review = selected?.review
     val selectedWeek = review?.let { if (week in 1..it.totalWeeks) week else it.currentWeek() } ?: 1
-    var edits by remember(selected, selectedWeek) { mutableStateOf<List<WeeklyCellEdit>>(emptyList()) }
-    var editsReady by remember(selected, selectedWeek) { mutableStateOf(false) }
+    // 逐周缓存读盘结果：切到已读过的周立刻出图，没读过的周先显示「原课表」而不是空白，
+    // 同时绝不把上一周的逐周编辑套到新的一周上（那会显示成错误的调课）。
+    val weekEditCache = remember(selected?.id) { mutableStateMapOf<Int, List<WeeklyCellEdit>>() }
+    val edits = weekEditCache[selectedWeek].orEmpty()
+    var editsReady by remember(selected?.id, selectedWeek) {
+        mutableStateOf(selected == null || weekEditCache.containsKey(selectedWeek))
+    }
+    fun setWeekEdits(target: Int, cells: List<WeeklyCellEdit>) {
+        weekEditCache[target] = cells
+    }
     var draft by rememberSaveable(selected?.id, selectedWeek, stateSaver = weekDraftSaver) {
         mutableStateOf<List<WeeklyCellEdit>?>(null)
     }
@@ -194,16 +203,16 @@ fun ScheduleScreen(
     var textScale by remember { mutableFloatStateOf(repo.gridTextScale()) }
 
     LaunchedEffect(selected, selectedWeek) {
-        editsReady = false
         if (selected != null) {
+            editsReady = weekEditCache.containsKey(selectedWeek)
             try {
-                edits = repo.readWeekEdits(selected, selectedWeek)
+                setWeekEdits(selectedWeek, repo.readWeekEdits(selected, selectedWeek))
                 editsReady = true
+                if (error == WEEK_EDITS_READ_FAILED) error = null
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                edits = emptyList()
-                error = "未能读取本周编辑，当前显示原课表。"
+                error = WEEK_EDITS_READ_FAILED
             }
         }
     }
@@ -280,8 +289,8 @@ fun ScheduleScreen(
         editWriter.submit(scope,
             write = {
                 repo.saveWeekEdits(source, targetWeek, cells)
-                if (selectedId == source.id && selectedWeek == targetWeek) {
-                    edits = cells
+                if (selectedId == source.id) {
+                    setWeekEdits(targetWeek, cells)
                     exported = null
                 }
                 afterSuccess?.invoke()
@@ -460,6 +469,13 @@ fun ScheduleScreen(
                         week = it
                         exported = null
                     }
+                    if (error == WEEK_EDITS_READ_FAILED) {
+                        Text(
+                            WEEK_EDITS_READ_FAILED,
+                            Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     BrowsingScheduleGrid(review, selectedWeek, now, edits, textScale, Modifier.weight(1f).fillMaxWidth())
                 }
             }
@@ -491,7 +507,7 @@ fun ScheduleScreen(
                                 scope.launch {
                                     try {
                                         repo.saveWeekEdits(selected, selectedWeek, emptyList())
-                                        edits = emptyList()
+                                        setWeekEdits(selectedWeek, emptyList())
                                         error = null
                                     } catch (cancelled: CancellationException) {
                                         throw cancelled
@@ -621,8 +637,9 @@ private fun BrowsingScheduleGrid(
             } else {
                 // 往后翻：新的一周从右 24dp 处淡入、旧的往左退；往前翻方向相反。
                 val sign = if (targetState.number > initialState.number) 1 else -1
-                (slideInHorizontally(appSpring()) { sign * weekShift } + fadeIn(tween(150))) togetherWith
-                    (slideOutHorizontally(appSpring()) { -sign * weekShift } + fadeOut(tween(120)))
+                ((slideInHorizontally(tween(180)) { sign * weekShift } + fadeIn(tween(150))) togetherWith
+                    (slideOutHorizontally(tween(180)) { -sign * weekShift } + fadeOut(tween(120))))
+                    .using(null)
             }
         },
         label = "week",

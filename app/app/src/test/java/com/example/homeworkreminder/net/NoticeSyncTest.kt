@@ -17,52 +17,99 @@ class NoticeSyncTest {
     private val complete = NoticeSync.Result.Finished(emptyList(), deliveryFailed = false)
     private val sourceFailure = NoticeSync.Result.Finished(listOf("考试"), deliveryFailed = false)
 
-    @Test fun shippedSourcesAreDisabledAndDoNotRequestPages() = runBlocking {
-        val fixture = Fixture(noticeSources)
+    @Test fun onlyCourseActivitiesAreEnabledByDefault() {
+        assertEquals(listOf(CourseActivitySource), noticeSources.filter { it.enabled })
+        assertTrue(Fixture(noticeSources).sync.hasEphemeralSources)
+    }
+
+    @Test fun disabledSourcesDoNotRequestPages() = runBlocking {
+        val fixture = Fixture(noticeSources.filterNot { it.enabled })
         assertFalse(fixture.sync.hasEnabledSources)
         val api = ChaoxingApi(load = { error("Disabled sources must not use HTTP") })
         assertEquals(complete, fixture.refresh(api))
         assertTrue(fixture.saved.isEmpty())
     }
 
-    @Test fun firstSyncBuildsBaselineAndOnlyNewStableIdsNotifyOnce() = runBlocking {
+    @Test fun firstSyncDeliversAtMostThreeStableIdsAndLaterOnlyNewOnes() = runBlocking {
         val fixture = Fixture()
         val old = row("101", "第一次考试")
         val new = row("102", "第二次考试")
         val missingId = row(null, "待确认考试")
         val work = row("102", "普通作业", type = "work")
-        var response = page(old, missingId, work)
+        val historical = listOf(row("103", "历史考试甲"), row("104", "历史考试乙"), row("105", "历史考试丙"))
+        var response = page(old, missingId, work, *historical.toTypedArray())
         val api = api { _, _ -> response }
 
         assertEquals(complete, fixture.refresh(api))
-        assertTrue(fixture.posted.isEmpty())
+        val firstDelivery = listOf("第一次考试", "历史考试甲", "历史考试乙")
+        assertEquals(firstDelivery, fixture.posted.map { it.notice.title })
+        assertEquals(listOf(3), fixture.deliverySizes)
         assertEquals(100L, fixture.snapshot()!!.syncedAtMillis)
         val inbox = fixture.sync.restore("甲")
-        assertEquals(listOf("第一次考试", "待确认考试"), inbox.map { it.notice.title })
+        assertEquals(listOf("第一次考试", "待确认考试", "历史考试甲", "历史考试乙", "历史考试丙"),
+            inbox.map { it.notice.title })
         assertEquals("数据库原理", inbox.first().notice.course)
         assertEquals("开始时间：2026-12-18 09:00", inbox.first().notice.timeLabel)
-        assertFalse(inbox.last().notice.hasStableId)
+        assertFalse(inbox[1].notice.hasStableId)
         assertTrue(fixture.sync.markRead("甲", inbox.first()) { true })
 
         fixture.now = 200
-        response = page(old, new, missingId, work, row(null, "另一条无编号考试"))
+        response = page(old, new, missingId, work, row(null, "另一条无编号考试"), historical.last())
         assertEquals(complete, fixture.refresh(api))
-        assertEquals(listOf("第二次考试"), fixture.posted.map { it.notice.title })
+        // 首轮只发 3 条，剩余的「历史考试丙」必须留到下一轮补发，不能被静默吐掉。
+        assertEquals(firstDelivery + "第二次考试" + "历史考试丙", fixture.posted.map { it.notice.title })
         assertEquals(200L, fixture.snapshot()!!.syncedAtMillis)
         val restored = fixture.sync.restore("甲")
         assertTrue(restored.first().isRead)
         assertFalse(restored[1].isRead)
-        assertEquals(4, restored.size)
+        assertEquals(5, restored.size)
         assertEquals(complete, fixture.refresh(api))
-        assertEquals(1, fixture.posted.size)
+        assertEquals(5, fixture.posted.size)
 
         response = page(work)
         assertEquals(complete, fixture.refresh(api))
         assertTrue(fixture.sync.restore("甲").isEmpty())
         response = page(old, new, missingId, work)
         assertEquals(complete, fixture.refresh(api))
-        assertEquals(1, fixture.posted.size)
+        assertEquals(5, fixture.posted.size)
         assertTrue(fixture.sync.restore("甲").first().isRead)
+    }
+
+    @Test fun skippedHistoryIsRedeliveredOnLaterSyncsAndNeverRepeats() = runBlocking {
+        // 首投上限只过滤「一次弹多少」，不能让剩下的历史条目永久丢失。
+        val fixture = Fixture()
+        val rows = (1..5).map { row("20$it", "历史活动$it") }
+        val api = api { _, _ -> page(*rows.toTypedArray()) }
+
+        assertEquals(complete, fixture.refresh(api))
+        assertEquals(3, fixture.posted.size)
+        assertEquals(complete, fixture.refresh(api))
+        // 数据没变，第二轮必须把剩下的 2 条补上。
+        assertEquals(5, fixture.posted.size)
+        assertEquals(listOf(3, 2), fixture.deliverySizes)
+        // 补完了就不该再弹。
+        assertEquals(complete, fixture.refresh(api))
+        assertEquals(5, fixture.posted.size)
+    }
+
+    @Test fun deliveryFailureRollsBackSeenKeysSoNextSyncRetries() = runBlocking {
+        val fixture = Fixture()
+        val rows = (1..2).map { row("30$it", "待投递$it") }
+        val api = api { _, _ -> page(*rows.toTypedArray()) }
+        fixture.failDelivery = true
+
+        assertEquals(
+            NoticeSync.Result.Finished(emptyList(), deliveryFailed = true),
+            fixture.refresh(api),
+        )
+        // 收件箱已经存下了，但通知键不能被当成「发过了」。
+        assertEquals(2, fixture.sync.restore("甲").size)
+        assertTrue(fixture.snapshot()!!.seenKeys.isEmpty())
+        assertTrue(fixture.posted.isEmpty())
+
+        fixture.failDelivery = false
+        assertEquals(complete, fixture.refresh(api))
+        assertEquals(listOf("待投递1", "待投递2"), fixture.posted.map { it.notice.title })
     }
 
     @Test fun partialHttpResponseOrChangedStructurePreservesCompleteSnapshot() = runBlocking {
@@ -88,13 +135,13 @@ class NoticeSyncTest {
         val repeatedPage = api { _, _ -> page(new, totalPages = 2) }
         assertEquals(sourceFailure, fixture.refresh(repeatedPage))
         assertEquals(baseline, fixture.saved)
-        assertTrue(fixture.posted.isEmpty())
+        assertEquals(listOf("已缓存考试"), fixture.posted.map { it.notice.title })
 
         val recovered = api { _, number -> if (number == 1) page(new, totalPages = 2) else old }
         assertEquals(complete, fixture.refresh(recovered))
         assertEquals(300L, fixture.snapshot()!!.syncedAtMillis)
         assertEquals(listOf("新考试", "已缓存考试"), fixture.sync.restore("甲").map { it.notice.title })
-        assertEquals(listOf("新考试"), fixture.posted.map { it.notice.title })
+        assertEquals(listOf("已缓存考试", "新考试"), fixture.posted.map { it.notice.title })
     }
 
     @Test fun equalIdsInDifferentClassesDoNotCollide() = runBlocking {
@@ -109,7 +156,8 @@ class NoticeSyncTest {
         assertEquals(complete, fixture.refresh(api))
         assertFalse(fixture.sync.restore("乙").first().isRead)
         assertTrue(fixture.sync.restore("甲").first().isRead)
-        assertTrue(fixture.posted.isEmpty())
+        val keys = notices.map { it.notice.key }
+        assertEquals(keys + keys, fixture.posted.map { it.notice.key })
     }
 
     @Test fun sourceBaselinesAndReadStateAreIndependent() = runBlocking {
@@ -131,7 +179,7 @@ class NoticeSyncTest {
         assertEquals(complete, fixture.refresh(api))
         val entries = fixture.sync.restore("甲")
         assertEquals(listOf(true, false), entries.map { it.isRead })
-        assertTrue(fixture.posted.isEmpty())
+        assertEquals(listOf("期中考试", "调课通知"), fixture.posted.map { it.notice.title })
     }
 
     @Test fun lateResultFromSwitchedAccountDoesNotWriteOrNotify() = runBlocking {
@@ -151,7 +199,7 @@ class NoticeSyncTest {
         release.complete(Unit)
         assertEquals(NoticeSync.Result.SessionChanged, oldSync.await())
         assertEquals(baseline, fixture.saved)
-        assertTrue(fixture.posted.isEmpty())
+        assertEquals(listOf("原考试"), fixture.posted.map { it.notice.title })
         assertTrue(fixture.sync.restore("乙").isEmpty())
     }
 
@@ -175,7 +223,7 @@ class NoticeSyncTest {
         release.complete(Unit)
         assertEquals(complete, active.await())
         assertTrue(fixture.sync.restore("甲").first().isRead)
-        assertEquals(listOf("新考试"), fixture.posted.map { it.notice.title })
+        assertEquals(listOf("原考试", "新考试"), fixture.posted.map { it.notice.title })
     }
 
     @Test fun storageFailureDoesNotConsumeNewIdsOrDispatchNotifications() = runBlocking {
@@ -186,19 +234,38 @@ class NoticeSyncTest {
         fixture.rejectSave = true
         assertEquals(sourceFailure, fixture.refresh(next))
         assertEquals(baseline, fixture.saved)
-        assertTrue(fixture.posted.isEmpty())
+        assertEquals(listOf("原考试"), fixture.posted.map { it.notice.title })
 
         fixture.rejectSave = false
         assertEquals(complete, fixture.refresh(next))
-        assertEquals(listOf("新考试"), fixture.posted.map { it.notice.title })
+        assertEquals(listOf("原考试", "新考试"), fixture.posted.map { it.notice.title })
+    }
+
+    @Test fun newEntriesFromDifferentSourcesReachDeliveryTogether() = runBlocking {
+        val general = object : NoticeSource {
+            override val id = "test-general"
+            override val name = "其他通知"
+            override val enabled = true
+            var items = listOf(Notice("first", "原通知", "课程", null, true))
+            override suspend fun fetch(api: ChaoxingApi) = items
+        }
+        val fixture = Fixture(listOf(ExamNoticeSource(enabled = true), general))
+        val oldExam = row("100", "原考试")
+        assertEquals(complete, fixture.refresh(api { _, _ -> page(oldExam) }))
+        general.items += Notice("second", "新通知", "课程", null, true)
+        assertEquals(complete, fixture.refresh(api { _, _ -> page(oldExam, row("101", "新考试")) }))
+        assertEquals(listOf(2, 2), fixture.deliverySizes)
+        assertEquals(listOf("原考试", "原通知", "新考试", "新通知"), fixture.posted.map { it.notice.title })
     }
 
     private class Fixture(sources: List<NoticeSource> = listOf(ExamNoticeSource(enabled = true))) {
         var account = "甲"
         var now = 100L
         var rejectSave = false
+        var failDelivery = false
         val saved = mutableMapOf<Pair<String, String>, String>()
         val posted = mutableListOf<InboxNotice>()
+        val deliverySizes = mutableListOf<Int>()
         val sync = NoticeSync(
             sources,
             load = { owner, source -> NoticeSnapshot.decode(saved[owner to source]) },
@@ -212,6 +279,8 @@ class NoticeSyncTest {
             deliver = { owner, notices, current ->
                 assertTrue(current())
                 assertEquals(HomeworkCache.ownerKey(account), owner)
+                if (failDelivery) throw IOException("通知发送失败")
+                deliverySizes += notices.size
                 posted += notices
             },
             nowMillis = { now },

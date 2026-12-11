@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.AtomicFile
+import com.example.homeworkreminder.widget.WidgetRefresh
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -47,7 +48,10 @@ class ScheduleRepository(private val context: Context) {
 
     /** 整体原子保存；空列表等于把这一周（包括从旧调课迁移来的编辑）重置回原课表。 */
     internal suspend fun saveWeekEdits(source: ScheduleSource, week: Int, edits: List<WeeklyCellEdit>) =
-        withContext(Dispatchers.IO) { weekEdits.save(source, week, edits) }
+        withContext(Dispatchers.IO) {
+            weekEdits.save(source, week, edits)
+            WidgetRefresh.schedule(context)
+        }
 
     private fun adjustmentFile(source: ScheduleSource, week: Int) = AtomicFile(weekPath(ADJUSTMENTS, source, week))
 
@@ -89,6 +93,7 @@ class ScheduleRepository(private val context: Context) {
             current.selectImported(source, legacy).also { writeCatalog(it) }
         }
         val imported = saved.sources.getValue(source.id)
+        WidgetRefresh.schedule(context)
         imported.copy(review = ScheduleImport.normalizeStored(imported.review))
     }
 
@@ -97,12 +102,14 @@ class ScheduleRepository(private val context: Context) {
         require(source.imported && source.id != "built-in")
         val updated = source.copy(review = source.review.copy(term = term, termStart = termStart.toString()))
         synchronized(catalogLock) { writeCatalog(readCatalog().saveAndSelect(updated)) }
+        WidgetRefresh.schedule(context)
         updated
     }
 
     /** 上次选中的课表来源；完全退出再进也沿用。 */
     internal suspend fun rememberSource(id: String) = withContext(Dispatchers.IO) {
         synchronized(catalogLock) { writeCatalog(readCatalog().select(id)) }
+        WidgetRefresh.schedule(context)
     }
 
     /** 课表格内字号倍率（0.8–1.5），浏览时一键放大/缩小用。 */

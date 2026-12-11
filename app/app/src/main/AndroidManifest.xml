@@ -3,6 +3,8 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- 截止提醒用精确闹钟排：WorkManager 的延迟任务在 MIUI 这类系统上会被电池策略压住。
          Android 12+ 这个权限可以不在安装时自动授予，应用里会引导用户去打开。 -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
@@ -19,6 +21,16 @@
 
         <activity android:name=".ui.LoginActivity" android:exported="false" />
         <activity android:name=".ui.HomeworkWebActivity" android:exported="false" />
+
+        <receiver
+            android:name=".widget.TodayClassesWidgetReceiver"
+            android:exported="false"
+            android:label="@string/widget_today_classes">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_today_classes" />
+        </receiver>
 
         <receiver
             android:name=".reminder.ReminderAlarmReceiver"

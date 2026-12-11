@@ -47,6 +47,9 @@ data class Course(
     val courseId: String,
     val classId: String,
     val name: String,
+    // 活动列表接口靠 cpi 定位这次开课，缺它时大多数课只回空列表，这门课的通知就全丢了。
+    // 老页面不提供这个值，留空即退回原来的行为。
+    val cpi: String = "",
 )
 
 fun statusFromCode(code: Int?): TaskStatus = when (code) {

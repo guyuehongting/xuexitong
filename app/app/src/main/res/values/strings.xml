@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">cy学习通</string>
+    <string name="widget_today_classes">课程与待办</string>
+    <string name="widget_combined_title">cy学习通</string>
+    <string name="widget_pending_homework">待办作业</string>
+    <string name="widget_unread_notices">通知／考试</string>
 </resources>
