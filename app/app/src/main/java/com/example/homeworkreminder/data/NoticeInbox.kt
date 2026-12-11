@@ -32,11 +32,28 @@ internal data class NoticeSnapshot(
     val seenKeys: Set<String>,
     val readKeys: Set<String> = emptySet(),
 ) {
-    fun encode(): String = Json.encodeToString(this)
+    fun encode(): String = json.encodeToString(this)
 
     companion object {
-        fun decode(value: String?): NoticeSnapshot? =
-            value?.let { runCatching { Json.decodeFromString<NoticeSnapshot>(it) }.getOrNull() }
+        // 快照由不同版本写入，新增字段不应使旧版本丢弃整份数据。
+        private val json = Json { ignoreUnknownKeys = true }
+
+        fun decode(value: String?): NoticeSnapshot? {
+            if (value == null) return null
+            return runCatching { json.decodeFromString<NoticeSnapshot>(value) }.getOrNull()
+                ?: runCatching {
+                    // 通知正文能重新抓取，已读和已投递记录丢了就无法恢复。
+                    val metadata = json.decodeFromString<SnapshotMetadata>(value)
+                    NoticeSnapshot(metadata.syncedAtMillis, emptyList(), metadata.seenKeys, metadata.readKeys)
+                }.getOrNull()
+        }
+
+        @Serializable
+        private data class SnapshotMetadata(
+            val syncedAtMillis: Long,
+            val seenKeys: Set<String>,
+            val readKeys: Set<String> = emptySet(),
+        )
     }
 }
 

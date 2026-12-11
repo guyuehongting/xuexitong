@@ -312,17 +312,25 @@ internal fun parseCourseList(html: String): List<Course> {
         val name = item.selectFirst(".courseName")?.text()?.trim().orEmpty()
         // cpi 多在 li 属性上，也有页面塞进课程链接；两处都取不到就留空，退回旧行为。
         val cpi = item.attr("cpi").trim().ifEmpty {
-            CPI_IN_HREF.find(item.selectFirst("a[href]")?.attr("href").orEmpty())?.groupValues?.get(1).orEmpty()
+            // 首条链接可能是课程封面，继续查找才能拿到活动接口需要的 cpi。
+            item.select("a[href]").firstNotNullOfOrNull { link ->
+                CPI_IN_HREF.find(link.attr("href"))?.groupValues?.get(1)
+            }.orEmpty()
         }
         Course(courseId, classId, name, cpi)
     }
     // 空的课程片段无法区分“没有课”与“页面未加载”，不拿它覆盖旧结果。
     if (courses.isEmpty()) throw UnrecognizedPage()
-    return courses.distinctBy { it.courseId to it.classId }
+    // 保留首条的顺序和字段，只用后续重复条目的有效 cpi 补齐缺失值。
+    return courses.groupBy { it.courseId to it.classId }.values.map { duplicates ->
+        val first = duplicates.first()
+        val cpi = duplicates.firstOrNull { it.cpi.isNotBlank() }?.cpi
+        if (first.cpi.isEmpty() && cpi != null) first.copy(cpi = cpi) else first
+    }
 }
 
 // 活动列表接口不带 cpi 时服务端多半只回空列表，所以要从各种写法的课程链接里把这个值挖出来。
-private val CPI_IN_HREF = Regex("""[?&]cpi=([0-9]+)""")
+private val CPI_IN_HREF = Regex("""(?:[?&]|%3F|%26)cpi(?:=|%3D)([0-9]+)(?=$|[&#]|%26|%23)""", RegexOption.IGNORE_CASE)
 
 private val http = OkHttpClient.Builder()
     .followRedirects(false)
