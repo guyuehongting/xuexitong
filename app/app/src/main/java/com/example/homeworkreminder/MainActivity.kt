@@ -969,6 +969,10 @@ class MainActivity : ComponentActivity() {
                         cacheAccountUnconfirmed = false
                         WidgetRefresh.homework(this@MainActivity)
                         refreshReminders()
+                        // 作业一布置就提醒：新出现的未交作业直接上通知栏，不等截止前。
+                        if (result.newTasks.isNotEmpty()) {
+                            reminders.postNewHomework(activeAccount, result.newTasks, stillCurrent)
+                        }
                         syncNoticeInbox()
                         val request = detailRequest
                         val requestAccount = detailRequestAccount

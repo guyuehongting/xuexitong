@@ -22,6 +22,7 @@ import com.example.homeworkreminder.data.InboxNotice
 import com.example.homeworkreminder.data.courseActivitiesUrl
 import com.example.homeworkreminder.data.discoveredCourseGroups
 import com.example.homeworkreminder.data.discoveredNoticeTag
+import com.example.homeworkreminder.data.newHomeworkTag
 import com.example.homeworkreminder.data.noticeNotificationLine
 import com.example.homeworkreminder.data.Prefs
 import com.example.homeworkreminder.data.TestMode
@@ -242,6 +243,29 @@ internal class ReminderRuntime private constructor(private val context: Applicat
             if (jobIds.isNotEmpty() && jobIds.none { it in activeJobIds }) {
                 notifications.cancel(active.tag, active.id)
             }
+        }
+    }
+
+    /**
+     * 作业一布置就提醒：新出现的未交作业立刻发一条，不等截止前。
+     * 固定 tag，同一账号的多次同步只留最新一条，不会把通知栏堆满。
+     */
+    fun postNewHomework(owner: String, entries: List<HomeworkCache.Entry>, stillCurrent: () -> Boolean) {
+        if (entries.isEmpty()) return
+        createChannels()
+        synchronized(notificationLock) {
+            val open = Intent(context, MainActivity::class.java)
+                .setData(Uri.Builder().scheme("homeworkreminder").authority("open").appendPath("new-homework").build())
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(EXTRA_OPEN_HOMEWORK, true)
+            val title = if (entries.size == 1) "【${entries.first().courseName}】布置了新作业"
+            else "${entries.size} 项新作业"
+            val lines = entries.map { "${it.courseName} · ${it.title}" }
+            val notification = buildReminderNotification(context, ReminderChannel.GENERAL, tap(open), title,
+                notificationStyle(lines), Bundle(), clock.nowMillis())
+            val tag = newHomeworkTag(owner)
+            notifications.notify(tag, 0, notification)
+            if (!stillCurrent()) notifications.cancel(tag, 0)
         }
     }
 

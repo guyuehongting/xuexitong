@@ -14,6 +14,9 @@ internal fun groupNoticesByCourse(entries: List<InboxNotice>): Map<String, List<
 
 internal fun discoveredNoticeTag(owner: String, group: String): String = "notice:$owner:$group"
 
+/** 新作业通知的固定 tag：同一账号只留最新一条，不随作业数量增长。 */
+internal fun newHomeworkTag(owner: String): String = "homework-new:$owner"
+
 internal fun discoveredCourseGroups(entries: List<InboxNotice>): Map<String, List<InboxNotice>> =
     groupNoticesByCourse(entries.filterNot { it.notice.expired }).mapValues { (_, group) ->
         // 保留同步层给出的时间顺序，只截取通知栏的展示数量，不影响收件箱。

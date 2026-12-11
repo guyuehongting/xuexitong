@@ -827,6 +827,54 @@ class HomeworkSyncTest {
         }
     }
 
+    @Test
+    fun firstSyncReportsAtMostThreeNewTasks() = runBlocking {
+        val storage = TestCache()
+        val sync = storage.open()
+        val tasks = (1..5).map { index ->
+            HomeworkTask("WORK|20|10|$index", "20", "合成课程", "作业 $index", "TODO",
+                deadline = now + index * 3_600_000L)
+        }
+        val result = sync.refresh("local-test-account", { true }) { ChaoxingApi.Snapshot(1, tasks) }
+        assertTrue(result is HomeworkSync.Result.Success)
+        // 装好应用第一次同步不该一次弹一屏。
+        assertEquals(3, (result as HomeworkSync.Result.Success).newTasks.size)
+    }
+
+    @Test
+    fun onlyNewlyDiscoveredHomeworkIsReported() = runBlocking {
+        val storage = TestCache()
+        val sync = storage.open()
+        val first = HomeworkTask("WORK|20|10|1", "20", "合成课程", "作业 1", "TODO", deadline = now + 3_600_000L)
+        val second = HomeworkTask("WORK|20|10|2", "20", "合成课程", "作业 2", "TODO", deadline = now + 7_200_000L)
+        sync.refresh("local-test-account", { true }) { ChaoxingApi.Snapshot(1, listOf(first)) }
+        val again = sync.refresh("local-test-account", { true }) { ChaoxingApi.Snapshot(1, listOf(first)) }
+        assertEquals(0, (again as HomeworkSync.Result.Success).newTasks.size)
+        val grown = sync.refresh("local-test-account", { true }) { ChaoxingApi.Snapshot(1, listOf(first, second)) }
+        assertEquals(listOf("作业 2"), (grown as HomeworkSync.Result.Success).newTasks.map { it.title })
+    }
+
+    @Test
+    fun alreadySubmittedHomeworkIsNotAnnouncedAsNew() = runBlocking {
+        val storage = TestCache()
+        val sync = storage.open()
+        val done = HomeworkTask("WORK|20|10|1", "20", "合成课程", "作业 1", "SUBMITTED", deadline = now + 3_600_000L)
+        sync.refresh("local-test-account", { true }) { ChaoxingApi.Snapshot(1, emptyList()) }
+        val result = sync.refresh("local-test-account", { true }) { ChaoxingApi.Snapshot(1, listOf(done)) }
+        assertEquals(0, (result as HomeworkSync.Result.Success).newTasks.size)
+    }
+
+    @Test
+    fun alreadyExpiredHomeworkIsNotAnnouncedAsNew() = runBlocking {
+        val storage = TestCache()
+        val sync = storage.open()
+        val past = HomeworkTask("WORK|20|10|1", "20", "合成课程", "过期作业", "TODO", deadline = now - 24 * 3_600_000L)
+        val future = HomeworkTask("WORK|20|10|2", "20", "合成课程", "新作业", "TODO", deadline = now + 3_600_000L)
+        val result = sync.refresh("local-test-account", { true }) { ChaoxingApi.Snapshot(1, listOf(past, future), now) }
+        // 同步到的旧作业不能被当成刚发的作业弹出来。
+        assertEquals(listOf("新作业"), (result as HomeworkSync.Result.Success).newTasks.map { it.title })
+    }
+
     private suspend fun seededCache() = TestCache().also { storage ->
         val api = fixtureApi(now) { url ->
             when (url.encodedPath) {

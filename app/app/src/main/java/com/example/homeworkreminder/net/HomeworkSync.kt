@@ -2,6 +2,7 @@ package com.example.homeworkreminder.net
 
 import com.example.homeworkreminder.data.HomeworkCache
 import com.example.homeworkreminder.data.SubmittedMark
+import com.example.homeworkreminder.data.TaskStatus
 import com.example.homeworkreminder.ui.CLOSED_GRACE_MILLIS
 import com.example.homeworkreminder.ui.EXPIRED_UNSUBMITTED
 import com.example.homeworkreminder.ui.HALF_YEAR_MILLIS
@@ -23,7 +24,15 @@ internal class HomeworkSync(
     private val refreshLock = Mutex()
 
     sealed interface Result {
-        class Success(val cache: HomeworkCache, val details: HomeworkDetails) : Result
+        class Success(
+            val cache: HomeworkCache,
+            val details: HomeworkDetails,
+            /**
+             * 本次同步新出现的未交作业；界面层据此发「布置了新作业」通知。
+             * 首次同步只取最紧急的几条，避免装好后一次弹满屏。
+             */
+            val newTasks: List<HomeworkCache.Entry> = emptyList(),
+        ) : Result
         data class Partial(val diagnostic: SyncDiagnostic) : Result
         enum class Failure : Result { ALREADY_RUNNING, LOGIN_EXPIRED, SESSION_CHANGED, ACCESS_RESTRICTED, UNRECOGNIZED, NETWORK, STORAGE }
     }
@@ -143,6 +152,7 @@ internal class HomeworkSync(
         })
         val submitted = marks?.invoke(account).orEmpty()
         val updated = mergeMarks(fresh, submitted, now, previous = previous)
+        val newTasks = newlyDiscovered(previous, fresh.tasks, now)
         val saved = save(updated) { context.isActive && stillCurrent() }
         context.ensureActive()
         if (!stillCurrent()) return Result.Failure.SESSION_CHANGED
@@ -150,7 +160,25 @@ internal class HomeworkSync(
         // 过期标记已从本次结果过滤，清理失败可随下次同步重试。
         val stale = submitted.filter { it.outOfRetention(now) }.mapTo(mutableSetOf()) { it.reminderId }
         if (stale.isNotEmpty()) removeMarks(account, stale)
-        return Result.Success(updated, HomeworkDetails.from(account, updated, snapshot, submitted))
+        return Result.Success(updated, HomeworkDetails.from(account, updated, snapshot, submitted), newTasks)
+    }
+
+    /**
+     * 作业一布置就提醒：挑出上一份缓存里没有的未交作业。
+     * 首次同步（本地没有任何缓存）时最多报 3 条，否则装好应用第一次同步会一次弹一屏。
+     * 已经过了截止时间的不算「新布置」——同步到的旧作业不能被当成刚发的作业弹出来。
+     */
+    private fun newlyDiscovered(
+        previous: HomeworkCache?,
+        tasks: List<HomeworkCache.Entry>,
+        now: Long,
+    ): List<HomeworkCache.Entry> {
+        val todo = tasks.filter {
+            it.status == TaskStatus.TODO.name && (it.deadline <= 0 || it.deadline > now)
+        }
+        if (previous == null || previous.tasks.isEmpty()) return todo.take(FIRST_SYNC_LIMIT)
+        val known = previous.tasks.mapNotNullTo(mutableSetOf()) { it.reminderId }
+        return todo.filter { entry -> entry.reminderId?.let { it !in known } ?: false }
     }
 }
 
@@ -197,3 +225,6 @@ internal class HomeworkDetails private constructor(
         }
     }
 }
+
+/** 首次同步最多提醒几条新作业：装好应用第一次同步不该一次弹一屏。 */
+private const val FIRST_SYNC_LIMIT = 3
