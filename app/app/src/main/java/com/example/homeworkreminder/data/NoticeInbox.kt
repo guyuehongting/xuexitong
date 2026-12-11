@@ -21,6 +21,8 @@ internal data class Notice(
     val courseId: String? = null,
     val classId: String? = null,
     val cpi: String? = null,
+    /** 考试而不是课程活动。收件箱按课程分组后，考试要排在该课程最上面。 */
+    val isExam: Boolean = false,
 )
 
 @Serializable

@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.outlined.DateRange
 import androidx.compose.material.icons.outlined.Person
 import com.example.homeworkreminder.ui.HomeworkTheme
+import com.example.homeworkreminder.ui.MatchStatusBarToSurface
 import com.example.homeworkreminder.ui.DetailWait
 import com.example.homeworkreminder.schedule.PeriodTimesStore
 import com.example.homeworkreminder.schedule.SchoolPeriods
@@ -215,6 +216,7 @@ class MainActivity : ComponentActivity() {
         receiveNavigation(intent)
         setContent {
             HomeworkTheme(motionEnabled = motionEnabled) {
+                MatchStatusBarToSurface()
                 LaunchedEffect(Unit) {
                     withFrameNanos { }
                     autoSyncHomeworkOnLaunch()

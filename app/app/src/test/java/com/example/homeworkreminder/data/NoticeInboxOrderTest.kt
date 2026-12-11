@@ -35,6 +35,26 @@ class NoticeInboxOrderTest {
     }
 
     @Test
+    fun examsSitAtTheTopOfTheirCourseGroup() {
+        val now = daysAgo(0)
+        // 考试没有时间字段，混在时间序列里会被排到最后，而它恰恰最不能错过。
+        val groups = sortedNoticeGroups(listOf(
+            entry("a-new", "A", now - 1_000),
+            InboxNotice("exam", "考试",
+                Notice("exam:1", "期中考试", "课程A", "未开始", true, isExam = true, courseId = "A")),
+            entry("a-old", "A", now - 9_000),
+        ))
+        assertEquals(listOf("exam:1", "a-new", "a-old"), groups.first().second.map { it.notice.key })
+        // 组间顺序仍然按各组最新时间，不被考试拉乱。
+        val two = sortedNoticeGroups(listOf(
+            InboxNotice("exam", "考试",
+                Notice("exam:2", "期末考试", "课程B", "未开始", true, isExam = true, courseId = "B")),
+            entry("a-new", "A", now - 1_000),
+        ))
+        assertEquals(listOf("course:A", "course:B"), two.map { it.first })
+    }
+
+    @Test
     fun notificationLineMarksEndedActivities() {
         // 签到只有几分钟窗口，通知到的时候往往已经结束，行尾得说清楚。
         val ended = Notice("k", "二维码签到", "马原", "12-11 11:31", true, expired = true)

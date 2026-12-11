@@ -17,8 +17,12 @@ class NoticeSyncTest {
     private val complete = NoticeSync.Result.Finished(emptyList(), deliveryFailed = false)
     private val sourceFailure = NoticeSync.Result.Finished(listOf("考试"), deliveryFailed = false)
 
-    @Test fun onlyCourseActivitiesAreEnabledByDefault() {
-        assertEquals(listOf(CourseActivitySource), noticeSources.filter { it.enabled })
+    @Test fun courseActivitiesAndExamsAreEnabledByDefault() {
+        // 考试是独立接口（/exam-ans/...），现在也默认开启；其他通知仍关着。
+        assertEquals(
+            listOf("activity", "exam"),
+            noticeSources.filter { it.enabled }.map { it.id },
+        )
         assertTrue(Fixture(noticeSources).sync.hasEphemeralSources)
     }
 
@@ -31,14 +35,17 @@ class NoticeSyncTest {
     }
 
     @Test fun firstSyncDeliversAtMostThreeStableIdsAndLaterOnlyNewOnes() = runBlocking {
-        val fixture = Fixture()
-        val old = row("101", "第一次考试")
-        val new = row("102", "第二次考试")
-        val missingId = row(null, "待确认考试")
-        val work = row("102", "普通作业", type = "work")
-        val historical = listOf(row("103", "历史考试甲"), row("104", "历史考试乙"), row("105", "历史考试丙"))
-        var response = page(old, missingId, work, *historical.toTypedArray())
-        val api = api { _, _ -> response }
+        // 这一组只验证「首轮限 3 条、之后只发新的、被跳过的不丢」，
+        // 与页面格式无关，所以直接用列表源，不再依赖考试页的 HTML 形状。
+        var rows = listOf(
+            notice("101", "第一次考试"),
+            notice(null, "待确认考试"),
+            notice("103", "历史考试甲"),
+            notice("104", "历史考试乙"),
+            notice("105", "历史考试丙"),
+        )
+        val fixture = Fixture(listOf(RowsSource { rows }))
+        val api = api { _, _ -> page() }
 
         assertEquals(complete, fixture.refresh(api))
         val firstDelivery = listOf("第一次考试", "历史考试甲", "历史考试乙")
@@ -54,7 +61,13 @@ class NoticeSyncTest {
         assertTrue(fixture.sync.markRead("甲", inbox.first()) { true })
 
         fixture.now = 200
-        response = page(old, new, missingId, work, row(null, "另一条无编号考试"), historical.last())
+        rows = listOf(
+            notice("101", "第一次考试"),
+            notice("102", "第二次考试"),
+            notice(null, "待确认考试"),
+            notice(null, "另一条无编号考试"),
+            notice("105", "历史考试丙"),
+        )
         assertEquals(complete, fixture.refresh(api))
         // 首轮只发 3 条，剩余的「历史考试丙」必须留到下一轮补发，不能被静默吐掉。
         assertEquals(firstDelivery + "第二次考试" + "历史考试丙", fixture.posted.map { it.notice.title })
@@ -66,10 +79,10 @@ class NoticeSyncTest {
         assertEquals(complete, fixture.refresh(api))
         assertEquals(5, fixture.posted.size)
 
-        response = page(work)
+        rows = emptyList()
         assertEquals(complete, fixture.refresh(api))
         assertTrue(fixture.sync.restore("甲").isEmpty())
-        response = page(old, new, missingId, work)
+        rows = listOf(notice("101", "第一次考试"), notice("102", "第二次考试"), notice(null, "待确认考试"))
         assertEquals(complete, fixture.refresh(api))
         assertEquals(5, fixture.posted.size)
         assertTrue(fixture.sync.restore("甲").first().isRead)
@@ -112,33 +125,25 @@ class NoticeSyncTest {
         assertEquals(listOf("待投递1", "待投递2"), fixture.posted.map { it.notice.title })
     }
 
-    @Test fun partialHttpResponseOrChangedStructurePreservesCompleteSnapshot() = runBlocking {
-        val fixture = Fixture()
-        val old = row("100", "已缓存考试")
-        val new = row("101", "新考试")
-        val work = row("001", "普通作业", type = "work")
-        assertEquals(complete, fixture.refresh(api { _, _ -> page(old) }))
+    @Test fun sourceFailurePreservesCompleteSnapshot() = runBlocking {
+        // 分页细节属于页面解析（TaskListPageTest 覆盖），这里只验证同步层：
+        // 来源报错时不能把上一份完整快照覆盖成空。
+        var rows = listOf(notice("100", "已缓存考试"))
+        var fail = false
+        val fixture = Fixture(listOf(RowsSource { if (fail) throw IOException("offline") else rows }))
+        val api = api { _, _ -> page() }
+        assertEquals(complete, fixture.refresh(api))
         val baseline = fixture.saved.toMap()
         fixture.now = 300
 
-        val unavailable = api { _, number ->
-            if (number == 1) page(new, totalPages = 2) else throw IOException("offline")
-        }
-        assertEquals(sourceFailure, fixture.refresh(unavailable))
-        assertEquals(baseline, fixture.saved)
-        val changed = api { _, _ -> page(row("100", "已缓存考试", type = null), work) }
-        assertEquals(sourceFailure, fixture.refresh(changed))
-        assertEquals(baseline, fixture.saved)
-        val ambiguousEmpty = api { _, _ -> """<div class="empty">暂无作业</div>""" }
-        assertEquals(sourceFailure, fixture.refresh(ambiguousEmpty))
-        assertEquals(baseline, fixture.saved)
-        val repeatedPage = api { _, _ -> page(new, totalPages = 2) }
-        assertEquals(sourceFailure, fixture.refresh(repeatedPage))
+        fail = true
+        assertEquals(sourceFailure, fixture.refresh(api))
         assertEquals(baseline, fixture.saved)
         assertEquals(listOf("已缓存考试"), fixture.posted.map { it.notice.title })
 
-        val recovered = api { _, number -> if (number == 1) page(new, totalPages = 2) else old }
-        assertEquals(complete, fixture.refresh(recovered))
+        fail = false
+        rows = listOf(notice("101", "新考试"), notice("100", "已缓存考试"))
+        assertEquals(complete, fixture.refresh(api))
         assertEquals(300L, fixture.snapshot()!!.syncedAtMillis)
         assertEquals(listOf("新考试", "已缓存考试"), fixture.sync.restore("甲").map { it.notice.title })
         assertEquals(listOf("已缓存考试", "新考试"), fixture.posted.map { it.notice.title })
@@ -372,6 +377,25 @@ class NoticeSyncTest {
             NoticeSnapshot.decode(saved[HomeworkCache.ownerKey(account) to "exam"])
     }
 
+    /** 不经过页面、直接给定结果的来源，用于只关心同步层行为的用例。 */
+    private class RowsSource(private val rows: suspend () -> List<Notice>) : NoticeSource {
+        override val id = "exam"
+        override val name = "考试"
+        override val enabled = true
+        override suspend fun fetch(api: ChaoxingApi) = rows()
+        override suspend fun fetchWithCompleteness(api: ChaoxingApi) = NoticeFetch(rows())
+    }
+
+    private fun notice(id: String?, title: String) = Notice(
+        key = "exam:1:${id ?: title}",
+        title = title,
+        course = "数据库原理",
+        timeLabel = "开始时间：2026-12-18 09:00",
+        hasStableId = id != null,
+        isExam = true,
+        courseId = "1",
+    )
+
     private fun api(twoClasses: Boolean = false, response: suspend (String, Int) -> String) =
         ChaoxingApi(load = { url ->
             when (url.encodedPath) {
@@ -383,6 +407,11 @@ class NoticeSyncTest {
                     requireNotNull(url.queryParameter("classId")),
                     url.queryParameter("pageNum")?.toInt() ?: 1,
                 )
+                // 考试走独立接口，页面形状一致，同一份 response 两边都能用。
+                EXAM_LIST_URL.encodedPath -> response(
+                    requireNotNull(url.queryParameter("classId")),
+                    1,
+                )
                 else -> error("Unexpected request path: ${url.encodedPath}")
             }
         })
@@ -393,10 +422,19 @@ class NoticeSyncTest {
     private fun row(id: String?, title: String, type: String? = "exam"): String {
         val idAttribute = id?.let { """data1="$it"""" }.orEmpty()
         val typeAttribute = type?.let { """taskType="$it"""" }.orEmpty()
-        return """<li onclick="goTask(this);" $idAttribute $typeAttribute>
+        // 真实考试行的稳定编号藏在 data 链接的 taskrefId 里，解析器按它去重。
+        val dataAttribute = id?.let {
+            """data="https://mooc1.chaoxing.com/exam-ans/android/mtaskmsgspecial?taskrefId=$it&type=exam"""
+        }.orEmpty()
+        return """<li onclick="goTask(this);" $dataAttribute $idAttribute $typeAttribute>
             <p>$title</p><span>开始时间：2026-12-18 09:00</span></li>"""
     }
 
     private fun page(vararg rows: String, totalPages: Int = 1) =
-        """<input id="totalPage" value="$totalPages"><ul>${rows.joinToString("")}</ul>"""
+        if (rows.isEmpty()) {
+            // 考试页用「暂无考试」表达空态，没有这个标记会被当成页面没读出来。
+            """<input id="totalPage" value="$totalPages"><div>暂无考试</div>"""
+        } else {
+            """<input id="totalPage" value="$totalPages"><ul>${rows.joinToString("")}</ul>"""
+        }
 }

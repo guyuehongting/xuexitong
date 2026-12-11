@@ -36,6 +36,8 @@ internal val COURSE_LIST_URL = ("https://mooc1.chaoxing.com/mooc-ans/course/phon
 
 /** 官方「任务 → 作业/考试」打开的作业列表页。 */
 internal val WORK_LIST_URL = "https://mooc1.chaoxing.com/work/task-list".toHttpUrl()
+/** 考试列表页。与作业列表是两个接口，页面里“考试”页签就是跳到这里。 */
+internal val EXAM_LIST_URL = "https://mooc1.chaoxing.com/exam-ans/exam/phone/task-list".toHttpUrl()
 
 internal val INTERACTION_URL = "https://mooc1.chaoxing.com/visit/interaction".toHttpUrl()
 private val ACTIVITY_LIST_URL = "https://widget-course.chaoxing.com/widget/weixin/stucourse/activelist".toHttpUrl()
@@ -140,11 +142,19 @@ internal class ChaoxingApi(
     internal suspend fun fetchWorkList(course: Course): List<HomeworkTask> =
         fetchTaskPages(course, HomeworkTask::key, { a, b -> a.status != b.status }) { url -> loadWorkList(url, course) }
 
-    internal suspend fun fetchExamRows(course: Course): List<HtmlParsers.ExamListRow> =
-        fetchTaskPages(course, HtmlParsers.ExamListRow::key, { a, b -> a != b }) { url ->
-            val html = loadNoticePage(url)
-            withContext(Dispatchers.Default) { HtmlParsers.parseExamListPage(html, course) }
-        }
+    /**
+     * 考试列表。真实入口是 /exam-ans/exam/phone/task-list（/mooc-ans/... 会 302 过来，
+     * 而 loadChaoxingPage 对路径变化会当作未知跳转，所以直接写最终地址）。
+     */
+    internal suspend fun fetchCourseExams(course: Course): List<Notice> {
+        val url = EXAM_LIST_URL.newBuilder()
+            .addQueryParameter("courseId", course.courseId)
+            .addQueryParameter("classId", course.classId)
+            .addQueryParameter("cpi", course.cpi)
+            .build()
+        val html = loadNoticePage(url)
+        return withContext(Dispatchers.Default) { HtmlParsers.parseExamNotices(html, course) }
+    }
 
     private suspend fun <T : Any> fetchTaskPages(
         course: Course,

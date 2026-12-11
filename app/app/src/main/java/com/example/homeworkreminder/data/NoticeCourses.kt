@@ -59,7 +59,14 @@ internal fun noticeNotificationLine(notice: Notice): String =
  */
 internal fun sortedNoticeGroups(entries: List<InboxNotice>): List<Pair<String, List<InboxNotice>>> =
     groupNoticesByCourse(entries)
-        .mapValues { (_, group) -> group.sortedByDescending { noticeTimeMillis(it.notice) } }
+        // 组内考试置顶，其余按时间倒序。考试没有时间字段，混在时间序列里会被排到最后，
+        // 而考试恰恰是最不能错过的那条。
+        .mapValues { (_, group) ->
+            group.sortedWith(
+                compareByDescending<InboxNotice> { it.notice.isExam }
+                    .thenByDescending { noticeTimeMillis(it.notice) },
+            )
+        }
         .toList()
         .sortedByDescending { (_, group) -> group.maxOfOrNull { noticeTimeMillis(it.notice) } ?: 0L }
 

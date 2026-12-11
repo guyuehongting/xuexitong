@@ -26,13 +26,18 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.key
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -166,30 +171,78 @@ class HomeworkWebActivity : ComponentActivity() {
         setContent {
             HomeworkTheme {
                 BackHandler { back() }
+                MatchStatusBarToSurface()
                 waitJobId?.let { job -> LaunchedEffect(job) { awaitDetail(job) } }
                 Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(end = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(Modifier.weight(1f)) { WebHeader(if (coursePage) "课程活动" else "作业详情", ::finish) }
-                            if (loading) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp)
-                        }
-                        if (!detailReady) {
-                            WaitingDetail(waitError) {
-                                DetailWait.cancel()
-                                finish()
+                        if (coursePage) {
+                            // 学习通课程页自带标题栏（课程名 + 刷新 + 任务/章节/更多），
+                            // 再叠一条「课程活动」就是两条标题栏，所以这里只留一个悬浮返回。
+                            Box(Modifier.weight(1f).fillMaxWidth()) {
+                                BrowserArea(Modifier.fillMaxSize())
+                                FloatingBack(::back, Modifier.align(Alignment.TopStart).padding(8.dp))
                             }
                         } else {
-                            navigationNotice?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
-                            if (failed) TextButton(onClick = ::retry) { Text(if (coursePage) "重试：打开课程活动" else "重试：打开作业详情") }
-                            if (!rendererGone) key(rendererFailures) {
-                                AndroidView(factory = { createBrowser() }, modifier = Modifier.weight(1f).fillMaxWidth())
+                            Row(
+                                Modifier.fillMaxWidth().padding(end = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(Modifier.weight(1f)) { WebHeader("作业详情", ::finish) }
+                                if (loading) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp)
                             }
+                            BrowserArea(Modifier.weight(1f).fillMaxWidth())
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /** 网页区域；等待态和失败态也在这里，保证顶部栏总能先立起来。 */
+    @Composable
+    private fun BrowserArea(modifier: Modifier = Modifier) {
+        if (!detailReady) {
+            WaitingDetail(waitError, modifier) {
+                DetailWait.cancel()
+                finish()
+            }
+            return
+        }
+        navigationNotice?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
+        if (failed) TextButton(onClick = ::retry) {
+            Text(if (coursePage) "重试：打开课程活动" else "重试：打开作业详情")
+        }
+        if (rendererGone) return
+        // WebView 的构造和首次布局要几百毫秒，会把第一帧一起拖住，
+        // 表现就是「顶部栏要等网页加载完才冒出来」。先让顶部栏单独画一帧，再挂 WebView。
+        var attachBrowser by remember(rendererFailures) { mutableStateOf(false) }
+        LaunchedEffect(rendererFailures) {
+            withFrameNanos { }
+            withFrameNanos { }
+            attachBrowser = true
+        }
+        if (attachBrowser) {
+            key(rendererFailures) {
+                AndroidView(factory = { createBrowser() }, modifier = modifier.fillMaxWidth())
+            }
+        } else {
+            Box(modifier.fillMaxWidth())
+        }
+    }
+
+    /** 课程页里唯一的返回入口：浮在网页左上角，不占第二条标题栏。 */
+    @Composable
+    private fun FloatingBack(onClick: () -> Unit, modifier: Modifier = Modifier) {
+        Surface(
+            onClick = onClick,
+            modifier = modifier.size(40.dp),
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+            shadowElevation = 3.dp,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回作业",
+                    tint = MaterialTheme.colorScheme.onSurface)
             }
         }
     }
@@ -506,9 +559,9 @@ class HomeworkWebActivity : ComponentActivity() {
 
 /** 链接还没到手时的页面主体：顶部栏由外面统一渲染，这里只负责中间那块提示。 */
 @Composable
-private fun WaitingDetail(error: String?, onCancel: () -> Unit) {
+private fun WaitingDetail(error: String?, modifier: Modifier = Modifier, onCancel: () -> Unit) {
     Column(
-        Modifier.fillMaxSize().padding(24.dp),
+        modifier.fillMaxSize().padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {

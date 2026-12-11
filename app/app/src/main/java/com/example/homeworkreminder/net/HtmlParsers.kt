@@ -24,6 +24,11 @@ internal val PLATFORM_ZONE: ZoneId = ZoneId.of("Asia/Shanghai")
 internal const val MOOC_API = "https://mooc1-api.chaoxing.com"
 internal val MOOC_HOSTS = setOf("mooc1-api.chaoxing.com", "mooc1.chaoxing.com", "mooc1-1.chaoxing.com")
 
+/** 考试行里的考试编号，用于生成稳定的去重键。 */
+private val EXAM_REF_ID = Regex("""[?&]taskrefId=([0-9]+)""")
+/** 考试状态里出现这些词就表示不用再提醒了。 */
+private val examDoneMarkers = listOf("已完成", "已结束", "已交卷", "已批阅", "已过期")
+
 /** 官方手机页 work/task-list 的解析器；页面由官方界面“任务 → 作业/考试”打开。 */
 internal object HtmlParsers {
     private const val FULL_DATE = "[0-9]{4}[-/.年][0-9]{1,2}[-/.月][0-9]{1,2}日?"
@@ -49,7 +54,52 @@ internal object HtmlParsers {
         val empty: Boolean,
     )
 
-    data class ExamListRow(val key: String, val notice: Notice?)
+    /**
+     * 考试列表页（/exam-ans/exam/phone/task-list）。
+     *
+     * 真实页面和作业列表不同：行里没有 taskType 属性，也没有时间字段，
+     * 只有名称和一个状态词（已完成 / 未开始 ……），所以单独解析。
+     */
+    fun parseExamNotices(html: String, course: Course): List<Notice> {
+        if (html.isBlank()) throw UnrecognizedPage()
+        val doc = Jsoup.parse(html)
+        if (doc.selectFirst("input[type=password]") != null) throw LoginRequired()
+        if (Regex("请登录|登录已失效|重新登录").containsMatchIn(doc.text())) throw LoginRequired()
+        // 服务端用 hasMore='1' 宣告还有下一页。翻页参数没有真实样本确认，
+        // 与其猜一个页码把考试读成不完整，不如整门课当作未识别。
+        if (Regex("""var hasMore = '1'""").containsMatchIn(html)) {
+            throw UnrecognizedWorkList(SyncDiagnostic.Reason.Category.LIST_CONTINUATION)
+        }
+        val rows = doc.select("li[onclick*=goTask]")
+        // 没有考试是正常结果，不能当成页面没读出来。
+        if (rows.isEmpty()) {
+            if (doc.text().contains("暂无考试")) return emptyList()
+            throw UnrecognizedPage()
+        }
+        return rows.map { row ->
+            val title = row.selectFirst("p")?.text()?.trim().orEmpty()
+            // 有行却读不出名字，说明页面结构变了，不能静默丢考试。
+            if (title.isEmpty()) throw UnrecognizedPage()
+            val status = row.selectFirst("span")?.text()?.trim().orEmpty()
+            val refId = EXAM_REF_ID.find(row.attr("data"))?.groupValues?.get(1)
+            Notice(
+                // 优先用考试编号；取不到时退回名称，同一门课不会出现两条同名考试。
+                key = "exam:${course.courseId}:${course.classId}:${refId ?: title}",
+                title = title,
+                course = course.name.ifBlank { "课程 ${course.courseId}" },
+                timeLabel = status.ifBlank { null },
+                // 没有考试编号就无法去重，只能当作不稳定条目：不参与首轮上限，也不记为已投递。
+                hasStableId = refId != null,
+                isExam = true,
+                // 已完成的考试不再弹通知，但仍留在收件箱供翻阅。
+                expired = examDoneMarkers.any { it in status },
+                courseId = course.courseId,
+                classId = course.classId,
+                cpi = course.cpi,
+            )
+        }
+    }
+
 
     private fun hasContinuation(doc: Document) = doc.selectFirst(".pagination, .pager") != null ||
         doc.select("a[rel][href], link[rel][href]").any { node ->
@@ -71,27 +121,6 @@ internal object HtmlParsers {
         }
         return page
     }
-
-    fun parseExamListPage(html: String, course: Course): TaskListPage<ExamListRow> =
-        parseListPage(html, allowHomeworkEmpty = false) { node ->
-            // 仅支持显式类型的合成结构。缺字段或未知值可能意味着页面改版，不能当作空快照。
-            val type = node.attr("taskType").trim().lowercase()
-            if (!isVisible(node) || type !in setOf("work", "exam")) throw UnrecognizedPage()
-            val title = node.selectFirst("p, h3")?.text()?.trim()?.takeIf(String::isNotEmpty)
-                ?: throw UnrecognizedPage()
-            val id = node.attr("data1").trim().ifEmpty { null }
-            val time = noticeTimeField.find(node.text())?.value
-            val rowIdentity = when {
-                id != null -> "id\u0000$id"
-                type == "work" && node.attr("data").isNotBlank() -> "link\u0000${node.attr("data")}"
-                else -> "display\u0000$title\u0000${time.orEmpty()}"
-            }
-            val key = HomeworkCache.ownerKey("${course.courseId}\u0000${course.classId}\u0000$type\u0000$rowIdentity")
-            val notice = if (type == "exam") Notice(
-                key, title, course.name.ifBlank { "课程 ${course.courseId}" }, time, id != null,
-            ) else null
-            ExamListRow(key, notice)
-        }
 
     private fun <T> parseListPage(
         html: String,
