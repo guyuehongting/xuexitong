@@ -1,5 +1,6 @@
 package com.example.homeworkreminder.reminder
 
+import android.app.ActivityManager
 import android.app.AlarmManager
 import android.app.NotificationManager
 import android.content.Context
@@ -17,6 +18,10 @@ internal class AndroidBackgroundStatusProvider(private val context: Context) : B
 
     override fun exactAlarmsAllowed(): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
         context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
+
+    // isBackgroundRestricted 是 API 28 才有的；低版本没有这个限制，直接当未受限。
+    override fun backgroundRestricted(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+        context.getSystemService(ActivityManager::class.java).isBackgroundRestricted()
 
     // Base Android 16 and QPR1 share an SDK level. Probe the opt-in style without posting it.
     override fun supportsLiveUpdates(): Boolean = Build.VERSION.SDK_INT >= 36 && supportsPromotionStyle(context)

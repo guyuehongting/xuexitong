@@ -70,6 +70,16 @@ internal fun BackgroundReadinessScreen(readiness: BackgroundReadiness, onBack: (
                             Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                     }
                     HorizontalDivider()
+                    ReadinessRow(
+                        "允许后台活动", !readiness.backgroundRestricted,
+                        detail = if (readiness.backgroundRestricted) {
+                            "系统把本应用的后台运行设为「受限」，定时同步会被完全挡住。" +
+                                "请在应用详情里把电池选项改为「不受限制」。"
+                        } else null,
+                        actionLabel = if (readiness.backgroundRestricted) "打开应用设置" else null,
+                        onAction = { open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri)) },
+                    )
+                    HorizontalDivider()
                     ReadinessRow("精确闹钟权限", readiness.exactAlarmsAllowed, actionLabel = "允许精确闹钟") {
                         open(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, packageUri))
                     }
