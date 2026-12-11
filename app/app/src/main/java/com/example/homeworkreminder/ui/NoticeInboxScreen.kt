@@ -23,6 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
@@ -51,6 +52,7 @@ internal fun NoticeInboxScreen(
     onBack: () -> Unit,
     onRefresh: (() -> Unit)?,
     onRead: (InboxNotice) -> Unit,
+    onMarkAllRead: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     BackHandler(onBack = onBack)
@@ -77,6 +79,10 @@ internal fun NoticeInboxScreen(
                     Spacer(Modifier.width(8.dp))
                     UnreadDot()
                 }
+            }
+            if (unreadTotal > 0 && onMarkAllRead != null) {
+                // 一键清红点：课程多的时候逐条点开不现实。
+                TextButton(onClick = onMarkAllRead) { Text("全部已读") }
             }
             if (onRefresh != null) {
                 IconButton(onClick = onRefresh, enabled = !syncing) {

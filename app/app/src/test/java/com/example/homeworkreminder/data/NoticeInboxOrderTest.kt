@@ -35,6 +35,17 @@ class NoticeInboxOrderTest {
     }
 
     @Test
+    fun notificationLineMarksEndedActivities() {
+        // 签到只有几分钟窗口，通知到的时候往往已经结束，行尾得说清楚。
+        val ended = Notice("k", "二维码签到", "马原", "12-11 11:31", true, expired = true)
+        assertEquals("二维码签到 · 12-11 11:31（已结束）", noticeNotificationLine(ended))
+        val running = Notice("k2", "马原看世界", "马原", "12-11 11:31", true)
+        assertEquals("马原看世界 · 12-11 11:31", noticeNotificationLine(running))
+        val noTime = Notice("k3", "新作业", "马原", null, true, expired = true)
+        assertEquals("新作业（已结束）", noticeNotificationLine(noTime))
+    }
+
+    @Test
     fun keepsNoticesWithinTwoMonths() {
         val now = daysAgo(0)
         val kept = pruneOldNotices(listOf(noticeAt(now - 59L * 24 * 60 * 60 * 1000)), now)

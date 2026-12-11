@@ -48,6 +48,28 @@ internal class NoticeSync(
         }
     }
 
+    /**
+     * 一键清红点：把所有来源的条目都记成已读。
+     * readKeys 在刷新时会被原样带进新快照，所以清掉之后不会因为一次同步又冒出来。
+     */
+    suspend fun markAllRead(account: String, stillCurrent: () -> Boolean): Boolean {
+        val job = currentCoroutineContext()[Job]
+        val current = { job?.isActive != false && stillCurrent() }
+        return cacheLock.withLock {
+            if (!current()) return@withLock false
+            val owner = HomeworkCache.ownerKey(account)
+            var saved = false
+            for (source in enabledSources) {
+                if (!current()) return@withLock false
+                val snapshot = load(owner, source.id) ?: continue
+                val missing = snapshot.items.map { it.key }.filterNot { it in snapshot.readKeys }
+                if (missing.isEmpty()) continue
+                if (save(owner, source.id, snapshot.copy(readKeys = snapshot.readKeys + missing), current)) saved = true
+            }
+            saved
+        }
+    }
+
     suspend fun refresh(
         account: String,
         api: ChaoxingApi,
@@ -64,12 +86,16 @@ internal class NoticeSync(
             // 本轮写进 seenKeys 的稳定 key，按来源记录。deliver 失败时要能按批次退回，
             // 否则这批通知会被当成「已发过」，以后永远不再弹。
             val freshSeen = mutableMapOf<String, Set<String>>()
+            // 本次只拿到部分课程的来源：保存时不能丢掉旧快照里的其他课程。
+            val partialSources = mutableSetOf<String>()
             // 首轮限制的是活动条数，课程分组只能在选完这批活动之后进行。
             var firstRunRemaining = firstRunMaxDelivered.coerceAtLeast(0)
             for (source in enabledSources) {
                 if (!current()) return Result.SessionChanged
                 val items = try {
-                    val rows = source.fetch(api)
+                    val fetched = source.fetchWithCompleteness(api)
+                    if (!fetched.complete) partialSources += source.id
+                    val rows = fetched.items
                     val byId = rows.distinctBy { it.key }
                     if (rows.distinct().size != byId.size) throw UnrecognizedPage()
                     byId
@@ -89,19 +115,28 @@ internal class NoticeSync(
                     // 合并历史键，某条消息暂时消失再回来时保留已读状态和通知去重。
                     val seen = previous?.seenKeys.orEmpty()
                     val unread = stable.filter { it.key !in seen && it.key !in previous?.readKeys.orEmpty() }
-                    // 首次只投递少量，其余留到下一轮补发；采到时已结束/已参与的只进快照不弹通知。
-                    val deliverable = unread.filterNot { it.expired }.let {
+                    // 首次只投递少量，其余留到下一轮补发。
+                    // 采到时已经结束的活动也要弹：签到只有几分钟窗口，前台轮询根本赶不上，
+                    // 按「已结束就不通知」处理等于短时活动永远收不到提醒。结束只影响文案。
+                    val deliverable = unread.let {
                         if (previous == null) it.take(firstRunRemaining).also { kept ->
                             firstRunRemaining -= kept.size
                         } else it
                     }
-                    // 只有「已投递」和「永不弹」的 key 才计入 seenKeys。
-                    // 本轮因首投上限被跳过的必须排在外，否则以后不会补发。
-                    val expiredKeys = stable.filter { it.expired }.map { it.key }
-                    val batchSeen = deliverable.map { it.key }.toSet() + expiredKeys
+                    // 只有「已投递」和「历史已结束、不再补发」的 key 才计入 seenKeys。
+                    // 首投上限跳过的未结束项必须排在外，否则以后不会补发。
+                    val delivered = deliverable.map { it.key }.toSet()
+                    val skippedExpired = stable.filter { it.expired && it.key !in delivered }.map { it.key }
+                    val batchSeen = delivered + skippedExpired
+                    // 抓取是逐门课进行的，某几门课失败时拿到的只是部分结果。
+                    // 这种结果不能直接覆盖旧快照，否则其余课程的通知会从收件箱里消失；
+                    // 只在这种情况下和旧快照做并集，完整抓取仍然以本次结果为准。
+                    val previousItems = if (source.id in partialSources) previous?.items.orEmpty() else emptyList()
+                    val freshKeys = items.map { it.key }.toSet()
+                    val merged = items + previousItems.filter { it.key !in freshKeys }
                     val next = NoticeSnapshot(
                         // 只存最近两个月：更早的活动学习通里也翻不到，留着只会把页面撑长。
-                        nowMillis(), pruneOldNotices(items, nowMillis()), seen + batchSeen, previous?.readKeys.orEmpty(),
+                        nowMillis(), pruneOldNotices(merged, nowMillis()), seen + batchSeen, previous?.readKeys.orEmpty(),
                     )
                     if (!save(owner, source.id, next, current)) return@withLock null
                     if (batchSeen.isNotEmpty()) freshSeen[source.id] = batchSeen

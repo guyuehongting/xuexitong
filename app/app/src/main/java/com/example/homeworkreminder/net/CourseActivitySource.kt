@@ -10,7 +10,9 @@ internal object CourseActivitySource : NoticeSource {
     override val name = "课程通知"
     override val enabled = true
 
-    override suspend fun fetch(api: ChaoxingApi): List<Notice> {
+    override suspend fun fetch(api: ChaoxingApi): List<Notice> = fetchWithCompleteness(api).items
+
+    override suspend fun fetchWithCompleteness(api: ChaoxingApi): NoticeFetch {
         val courses = api.fetchNoticeCourses()
         val notices = mutableListOf<Notice>()
         var successfulCourses = 0
@@ -31,6 +33,10 @@ internal object CourseActivitySource : NoticeSource {
         if (successfulCourses == 0) lastFailure?.let { throw it }
         // 每一门课各自只保留前 40 条，拼起来仍是「课程顺序优先」。
         // 收件箱看起来像按时间排，这里也按活动是否结束、发生时间排，让新的在前。
-        return notices.sortedWith(compareBy({ it.expired }, { -(it.endTimeMillis ?: 0L) }))
+        return NoticeFetch(
+            notices.sortedWith(compareBy({ it.expired }, { -(it.endTimeMillis ?: 0L) })),
+            // 有课程失败时只是部分结果，调用方要拿它和旧快照合并而不是覆盖。
+            complete = successfulCourses == courses.size,
+        )
     }
 }

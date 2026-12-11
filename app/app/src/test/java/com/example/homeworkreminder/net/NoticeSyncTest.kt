@@ -258,6 +258,83 @@ class NoticeSyncTest {
         assertEquals(listOf("原考试", "原通知", "新考试", "新通知"), fixture.posted.map { it.notice.title })
     }
 
+    @Test fun alreadyEndedNoticesStillReachTheNotificationBar() = runBlocking {
+        // 签到只有几分钟窗口，同步采到时往往已经结束。按「已结束就不弹」处理，
+        // 等于短时活动永远收不到提醒——用户要的是「有新通知就发」，结束与否只影响文案。
+        val ended = object : NoticeSource {
+            override val id = "test-ended"
+            override val name = "课程通知"
+            override val enabled = true
+            override suspend fun fetch(api: ChaoxingApi) = listOf(
+                Notice("sign", "二维码签到", "马克思主义基本原理", "12-11 11:31", true,
+                    endTimeMillis = 50L, expired = true),
+            )
+        }
+        val fixture = Fixture(listOf(ended))
+        assertEquals(complete, fixture.refresh(api { _, _ -> page() }))
+        assertEquals(listOf("二维码签到"), fixture.posted.map { it.notice.title })
+        assertTrue(fixture.posted.single().notice.expired)
+        // 再同步一次不能重复弹。
+        assertEquals(complete, fixture.refresh(api { _, _ -> page() }))
+        assertEquals(listOf("二维码签到"), fixture.posted.map { it.notice.title })
+    }
+
+    @Test fun markAllReadClearsEverySourceAndSurvivesRefresh() = runBlocking {
+        val general = object : NoticeSource {
+            override val id = "test-general"
+            override val name = "其他通知"
+            override val enabled = true
+            override suspend fun fetch(api: ChaoxingApi) = listOf(Notice("first", "原通知", "课程", null, true))
+        }
+        val fixture = Fixture(listOf(ExamNoticeSource(enabled = true), general))
+        val exam = row("100", "原考试")
+        assertEquals(complete, fixture.refresh(api { _, _ -> page(exam) }))
+        assertEquals(2, fixture.sync.restore("甲").count { !it.isRead })
+
+        assertTrue(fixture.sync.markAllRead("甲") { true })
+        assertTrue(fixture.sync.restore("甲").all { it.isRead })
+        // 一键清红点之后，下一次同步不能把已读状态又抹掉。
+        assertEquals(complete, fixture.refresh(api { _, _ -> page(exam) }))
+        assertTrue(fixture.sync.restore("甲").all { it.isRead })
+    }
+
+    @Test fun partialFetchDoesNotDropOtherCourses() = runBlocking {
+        // 抓取是逐门课进行的，某几门课失败时拿到的只是部分结果；
+        // 这种结果不能把其余课程的通知从收件箱里抹掉。
+        val partial = object : NoticeSource {
+            override val id = "test-partial"
+            override val name = "课程通知"
+            override val enabled = true
+            var items = listOf(Notice("a", "甲课通知", "甲课", null, true))
+            var complete = true
+            override suspend fun fetch(api: ChaoxingApi) = items
+            override suspend fun fetchWithCompleteness(api: ChaoxingApi) = NoticeFetch(items, complete)
+        }
+        val fixture = Fixture(listOf(partial))
+        assertEquals(complete, fixture.refresh(api { _, _ -> page() }))
+        partial.items += Notice("b", "乙课通知", "乙课", null, true)
+        assertEquals(complete, fixture.refresh(api { _, _ -> page() }))
+        assertEquals(2, fixture.sync.restore("甲").size)
+
+        // 只返回一条，另一门课这次没抓到：乙课那条必须留着。
+        partial.items = listOf(Notice("a", "甲课通知", "甲课", null, true))
+        partial.complete = false
+        assertEquals(complete, fixture.refresh(api { _, _ -> page() }))
+        assertEquals(listOf("甲课通知", "乙课通知"), fixture.sync.restore("甲").map { it.notice.title })
+
+        // 完整抓取时仍然以本次结果为准：真被老师删掉的活动要消失。
+        partial.complete = true
+        assertEquals(complete, fixture.refresh(api { _, _ -> page() }))
+        assertEquals(listOf("甲课通知"), fixture.sync.restore("甲").map { it.notice.title })
+    }
+
+    @Test fun markAllReadStopsWhenSessionChanges() = runBlocking {
+        val fixture = Fixture()
+        assertEquals(complete, fixture.refresh(api { _, _ -> page(row("100", "原考试")) }))
+        assertFalse(fixture.sync.markAllRead("甲") { false })
+        assertTrue(fixture.sync.restore("甲").any { !it.isRead })
+    }
+
     private class Fixture(sources: List<NoticeSource> = listOf(ExamNoticeSource(enabled = true))) {
         var account = "甲"
         var now = 100L

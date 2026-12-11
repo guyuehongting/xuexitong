@@ -28,6 +28,8 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.key
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -35,12 +37,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 class HomeworkWebActivity : ComponentActivity() {
     companion object {
         private const val EXTRA_DETAIL = "homework_detail"
+        private const val EXTRA_WAIT = "homework_wait"
         private data class PendingDetail(val target: String, val answer: String?, val stillCurrent: () -> Boolean, val preferAnswer: Boolean, val course: Boolean = false)
         private var pendingDetail: PendingDetail? = null
+        private var waitingJob: String? = null
 
         /** @param answer 详情页自己给出的答题页地址；为空表示站点没提供，不提供入口。 */
         internal fun openDetail(context: Context, url: String, answer: String?, stillCurrent: () -> Boolean) {
@@ -62,6 +68,20 @@ class HomeworkWebActivity : ComponentActivity() {
             if (!stillCurrent() || !HomeworkPage.allowed(url) || target.host != "widget-course.chaoxing.com" ||
                 target.encodedPath != "/widget/weixin/stucourse/index") return
             launch(context, PendingDetail(target.toString(), null, stillCurrent, preferAnswer = false, course = true))
+        }
+
+        /**
+         * 链接还没到手（冷启动后详情链接只在内存）时先打开详情页，
+         * 顶部栏和「正在获取详情」立刻可见，链接由 [DetailWait] 送到后再加载。
+         */
+        internal fun openWaitingDetail(context: Context, job: String) {
+            waitingJob = job
+            try {
+                context.startActivity(Intent(context, HomeworkWebActivity::class.java).putExtra(EXTRA_WAIT, true))
+            } catch (error: RuntimeException) {
+                waitingJob = null
+                throw error
+            }
         }
 
         private fun launch(context: Context, detail: PendingDetail) {
@@ -86,6 +106,10 @@ class HomeworkWebActivity : ComponentActivity() {
     private var rendererFailures by mutableStateOf(0)
     private var loading by mutableStateOf(true)
     private var failed by mutableStateOf(false)
+    // 链接还没到时不渲染 WebView，但顶部栏照旧立着。
+    private var detailReady by mutableStateOf(false)
+    private var waitJobId by mutableStateOf<String?>(null)
+    private var waitError by mutableStateOf<String?>(null)
 
     private val submitOutcomeGate = SubmitOutcomeGate()
     private var submitObserverToken: String? = null
@@ -118,22 +142,31 @@ class HomeworkWebActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         NavDiag.event("SESSION_${BuildConfig.VERSION_NAME}_${BuildConfig.VERSION_CODE}")
+        val waiting = waitingJob?.takeIf { intent.getBooleanExtra(EXTRA_WAIT, false) }
+        waitingJob = null
         val pending = pendingDetail
         pendingDetail = null
-        val current = pending?.takeIf { intent.getBooleanExtra(EXTRA_DETAIL, false) && it.stillCurrent() }
-        if (current == null || savedInstanceState != null) {
-            android.widget.Toast.makeText(this, "详情链接已失效，请返回作业重新同步。", android.widget.Toast.LENGTH_SHORT).show()
-            finish()
-            return
+        if (waiting != null && savedInstanceState == null) {
+            // 链接还没到手：先把详情页立起来，顶部栏立刻可见，不让用户对着列表页猜。
+            waitJobId = waiting
+        } else {
+            val current = pending?.takeIf { intent.getBooleanExtra(EXTRA_DETAIL, false) && it.stillCurrent() }
+            if (current == null || savedInstanceState != null) {
+                android.widget.Toast.makeText(this, "详情链接已失效，请返回作业重新同步。", android.widget.Toast.LENGTH_SHORT).show()
+                finish()
+                return
+            }
+            coursePage = current.course
+            detailTarget = current.target
+            initialTarget = com.example.homeworkreminder.DetailRecovery.firstPage(detailTarget, current.answer, current.preferAnswer)
+            sessionGuard = current.stillCurrent
+            answerTarget = current.answer
+            detailReady = true
         }
-        coursePage = current.course
-        detailTarget = current.target
-        initialTarget = com.example.homeworkreminder.DetailRecovery.firstPage(detailTarget, current.answer, current.preferAnswer)
-        sessionGuard = current.stillCurrent
-        answerTarget = current.answer
         setContent {
             HomeworkTheme {
                 BackHandler { back() }
+                waitJobId?.let { job -> LaunchedEffect(job) { awaitDetail(job) } }
                 Surface(Modifier.fillMaxSize()) {
                     Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
                         Row(
@@ -143,14 +176,47 @@ class HomeworkWebActivity : ComponentActivity() {
                             Box(Modifier.weight(1f)) { WebHeader(if (coursePage) "课程活动" else "作业详情", ::finish) }
                             if (loading) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp)
                         }
-                        navigationNotice?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
-                        if (failed) TextButton(onClick = ::retry) { Text(if (coursePage) "重试：打开课程活动" else "重试：打开作业详情") }
-                        if (!rendererGone) key(rendererFailures) {
-                            AndroidView(factory = { createBrowser() }, modifier = Modifier.weight(1f).fillMaxWidth())
+                        if (!detailReady) {
+                            WaitingDetail(waitError) {
+                                DetailWait.cancel()
+                                finish()
+                            }
+                        } else {
+                            navigationNotice?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
+                            if (failed) TextButton(onClick = ::retry) { Text(if (coursePage) "重试：打开课程活动" else "重试：打开作业详情") }
+                            if (!rendererGone) key(rendererFailures) {
+                                AndroidView(factory = { createBrowser() }, modifier = Modifier.weight(1f).fillMaxWidth())
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+
+    /** 等 MainActivity 同步出链接。轮询而不是回调，是为了不把 Activity 引用存到静态里。 */
+    private suspend fun awaitDetail(job: String) {
+        while (true) {
+            val payload = DetailWait.take(job)
+            if (payload != null) {
+                if (payload.failure != null) {
+                    waitError = payload.failure
+                    return
+                }
+                val target = payload.target
+                if (target == null || !payload.stillCurrent()) {
+                    waitError = "详情链接已失效，请返回作业重新同步。"
+                    return
+                }
+                coursePage = false
+                detailTarget = target
+                answerTarget = payload.answer
+                sessionGuard = payload.stillCurrent
+                initialTarget = com.example.homeworkreminder.DetailRecovery.firstPage(target, payload.answer, preferAnswer = false)
+                detailReady = true
+                return
+            }
+            delay(120)
         }
     }
 
@@ -167,6 +233,12 @@ class HomeworkWebActivity : ComponentActivity() {
 
     private fun back() {
         navigationNotice = null
+        if (waitJobId != null && !detailReady) {
+            // 用户主动退出：告诉 MainActivity 别再往这个页面交接链接。
+            DetailWait.cancel()
+            finish()
+            return
+        }
         browser?.takeIf { it.canGoBack() }?.goBack() ?: finish()
     }
 
@@ -420,6 +492,8 @@ class HomeworkWebActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        // 页面没了就别再往它手里交接链接。
+        if (waitJobId != null) DetailWait.cancel()
         cancelPicker()
         browser?.let {
             (it.parent as? android.view.ViewGroup)?.removeView(it)
@@ -427,6 +501,29 @@ class HomeworkWebActivity : ComponentActivity() {
         }
         browser = null
         super.onDestroy()
+    }
+}
+
+/** 链接还没到手时的页面主体：顶部栏由外面统一渲染，这里只负责中间那块提示。 */
+@Composable
+private fun WaitingDetail(error: String?, onCancel: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        if (error == null) {
+            CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.5.dp)
+            Spacer(Modifier.size(16.dp))
+            Text("正在获取作业详情…", style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.size(6.dp))
+            Text("同步完成后会自动打开", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            Text(error, style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.size(12.dp))
+            TextButton(onClick = onCancel) { Text("返回作业") }
+        }
     }
 }
 

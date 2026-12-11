@@ -22,6 +22,7 @@ import com.example.homeworkreminder.data.InboxNotice
 import com.example.homeworkreminder.data.courseActivitiesUrl
 import com.example.homeworkreminder.data.discoveredCourseGroups
 import com.example.homeworkreminder.data.discoveredNoticeTag
+import com.example.homeworkreminder.data.noticeNotificationLine
 import com.example.homeworkreminder.data.Prefs
 import com.example.homeworkreminder.data.TestMode
 import com.example.homeworkreminder.net.currentAccount
@@ -218,9 +219,7 @@ internal class ReminderRuntime private constructor(private val context: Applicat
                         .putExtra(EXTRA_NOTICE_OWNER, owner)
                         .putExtra(EXTRA_NOTICE_COURSE_URL, first.notice.courseActivitiesUrl())
                     val title = first.notice.course.ifBlank { first.sourceName }
-                    val lines = activities.map { entry ->
-                        listOfNotNull(entry.notice.title, entry.notice.timeLabel).joinToString(" · ")
-                    }
+                    val lines = activities.map { entry -> noticeNotificationLine(entry.notice) }
                     val notification = buildReminderNotification(context, ReminderChannel.GENERAL, tap(open), title,
                         notificationStyle(lines), Bundle(), clock.nowMillis())
                     // 固定分组 tag 让同班新通知覆盖旧通知，同时保留其他班级的通知。

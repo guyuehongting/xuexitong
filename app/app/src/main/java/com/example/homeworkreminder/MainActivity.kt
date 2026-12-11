@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.outlined.DateRange
 import androidx.compose.material.icons.outlined.Person
 import com.example.homeworkreminder.ui.HomeworkTheme
+import com.example.homeworkreminder.ui.DetailWait
 import com.example.homeworkreminder.schedule.PeriodTimesStore
 import com.example.homeworkreminder.schedule.SchoolPeriods
 import com.example.homeworkreminder.ui.selectionAccent
@@ -305,6 +306,7 @@ class MainActivity : ComponentActivity() {
                                     onBack = { closeNoticeInbox() },
                                     onRefresh = if (available && signedIn && !clearingReminderAccount) ::syncNoticeInbox else null,
                                     onRead = ::openNotice,
+                                    onMarkAllRead = ::markAllNoticesRead,
                                     modifier = modifier,
                                 )
                             } else {
@@ -480,12 +482,10 @@ class MainActivity : ComponentActivity() {
                 // 冷启动只有缓存列表时没有详情链接：复用已授权同步按稳定 ID 找回，链接只留在内存。
                 detailRequest = id
                 detailRequestAccount = activeAccount
-                if (syncing) {
-                    toast("正在同步，完成后会打开这份作业的详情。")
-                } else {
-                    toast("正在同步以获取详情…")
-                    syncHomework()
-                }
+                // 点下去就把详情页立起来：顶部栏和加载提示立刻可见，不用对着列表页等。
+                DetailWait.begin(id)
+                HomeworkWebActivity.openWaitingDetail(this, id)
+                if (!syncing) syncHomework()
             }
         }
     }
@@ -493,14 +493,23 @@ class MainActivity : ComponentActivity() {
     private fun launchDetail(id: String, target: String, activeAccount: String) {
         val answer = details?.answerFor(snapshot, id)
         val submitted = snapshot?.tasks?.any { it.reminderId == id && !DetailRecovery.canSync(it.status) } == true
-        val current = {
-            DetailRecovery.stillCurrent(
-                signedIn, activeAccount, account, currentAccount(), target,
-                details?.targetsFor(snapshot)?.get(id),
-            )
-        }
+        val current = detailGuard(id, target, activeAccount)
         if (submitted) HomeworkWebActivity.openSubmittedDetail(this, target, answer, current)
         else HomeworkWebActivity.openDetail(this, target, answer, current)
+    }
+
+    /** 详情页在加载过程中反复用到的「还是不是同一份详情」判定。 */
+    private fun detailGuard(id: String, target: String, activeAccount: String): () -> Boolean = {
+        DetailRecovery.stillCurrent(
+            signedIn, activeAccount, account, currentAccount(), target,
+            details?.targetsFor(snapshot)?.get(id),
+        )
+    }
+
+    /** 正在等待链接的那个详情页要收尾，否则它会一直停在加载圈上。 */
+    private fun failPendingDetail(message: String) {
+        val request = detailRequest ?: return
+        if (DetailWait.isWaiting(request)) DetailWait.fail(request, message)
     }
 
     private fun toast(message: String) {
@@ -510,6 +519,8 @@ class MainActivity : ComponentActivity() {
     private fun adoptAccount(live: String?) {
         resetNoticeAccount()
         inAppBatch = emptyList()
+        // 账号变了，正在等链接的详情页也不会再有结果，先把它收掉。
+        failPendingDetail("登录状态已变更，请重新打开详情。")
         details = null
         detailRequest = null
         detailRequestAccount = null
@@ -661,6 +672,36 @@ class MainActivity : ComponentActivity() {
             if (stillCurrent()) {
                 if (saved) reloadNoticeInbox() else toast("未能标记已读，请重试。")
             }
+        }
+    }
+
+    private fun markAllNoticesRead() {
+        if (clearingReminderAccount) return
+        val owner = account
+        if (owner == null && TestMode.demoMode) {
+            val keys = demoNotices.filterNot { it.isRead }.map { it.notice.key }
+            if (keys.isEmpty()) {
+                toast("没有未读通知")
+                return
+            }
+            lifecycleScope.launch {
+                val prefs = Prefs.get(this@MainActivity)
+                val saved = withContext(Dispatchers.IO) { keys.all { prefs.markDemoNoticeRead(it) } }
+                if (saved) {
+                    demoNotices = demoNotices.map { it.copy(isRead = true) }
+                    WidgetRefresh.notices(this@MainActivity)
+                    toast("已全部标为已读")
+                } else toast("未能标记已读，请重试。")
+            }
+            return
+        }
+        if (owner == null) return
+        val stillCurrent = noticeSession(owner, noticeGeneration)
+        lifecycleScope.launch {
+            val saved = withContext(Dispatchers.IO) { reminders.noticeInbox.markAllRead(owner, stillCurrent) }
+            if (!stillCurrent()) return@launch
+            reloadNoticeInbox()
+            toast(if (saved) "已全部标为已读" else "没有未读通知")
         }
     }
 
@@ -933,8 +974,14 @@ class MainActivity : ComponentActivity() {
                             detailRequest = null
                             detailRequestAccount = null
                             val target = DetailRecovery.resolve(request, requestAccount, account, result.details.targetsFor(result.cache))
-                            if (target != null) launchDetail(request, target, activeAccount)
-                            else toast("同步完成，但没有找到这份作业的详情入口；它可能已提交或已移除，可在学习通网页中查看。")
+                            if (target != null) {
+                                if (DetailWait.isWaiting(request)) {
+                                    DetailWait.deliver(request, target, result.details.answerFor(result.cache, request),
+                                        detailGuard(request, target, activeAccount))
+                                } else launchDetail(request, target, activeAccount)
+                            } else if (DetailWait.isWaiting(request)) {
+                                DetailWait.fail(request, "同步完成，但没有找到这份作业的详情入口；它可能已提交或已移除。")
+                            } else toast("同步完成，但没有找到这份作业的详情入口；它可能已提交或已移除，可在学习通网页中查看。")
                         }
                     }
                     is HomeworkSync.Result.Partial -> error = result.diagnostic.userMessage()
@@ -961,11 +1008,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 if (result !is HomeworkSync.Result.Success && detailRequest != null && detailRequestAccount == activeAccount) {
+                    val message = if (result == HomeworkSync.Result.Failure.LOGIN_EXPIRED)
+                        "登录已失效，请重新登录后再打开详情。"
+                    else "未能获取详情，请重试或在学习通网页中查看。"
+                    failPendingDetail(message)
                     detailRequest = null
                     detailRequestAccount = null
-                    toast(if (result == HomeworkSync.Result.Failure.LOGIN_EXPIRED)
-                        "登录已失效，请重新登录后再打开详情。"
-                    else "未能获取详情，请重试或在学习通网页中查看。")
+                    toast(message)
                 }
             } catch (cancelled: CancellationException) {
                 if (account == activeAccount) {
@@ -975,6 +1024,7 @@ class MainActivity : ComponentActivity() {
                         showingCache = snapshot != null
                         error = "已取消同步。"
                         if (detailRequestAccount == activeAccount) {
+                            failPendingDetail("已取消同步，未打开详情。")
                             detailRequest = null
                             detailRequestAccount = null
                             toast("已取消同步，未打开详情。")

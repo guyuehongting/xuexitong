@@ -45,6 +45,14 @@ internal fun noticeTimeMillis(notice: Notice): Long =
     notice.startTimeMillis ?: notice.endTimeMillis ?: 0L
 
 /**
+ * 通知栏里的一行文案：标题 · 时间。
+ * 已结束的活动补一句「已结束」——签到只有几分钟窗口，通知到的时候往往已经晚了。
+ */
+internal fun noticeNotificationLine(notice: Notice): String =
+    listOfNotNull(notice.title, notice.timeLabel).joinToString(" · ") +
+        if (notice.expired) "（已结束）" else ""
+
+/**
  * 按课程分组，但顺序全部按时间走：
  * 组内按时间倒序，组之间按各组最新一条的时间倒序。
  * 旧的 [groupNoticesByCourse] 保持原样，通知投递那边依赖它的插入顺序。

@@ -15,7 +15,7 @@ internal data class Notice(
     val endTimeMillis: Long? = null,
     /** 活动开始时间；详情页需要它才能说清「什么时候开始的」。旧快照没有，允许为空。 */
     val startTimeMillis: Long? = null,
-    /** 采到时就已结束或已参与：入收件箱，但不发通知提醒。 */
+    /** 采到时就已结束或已参与：照常入收件箱、照常发通知，只是通知文案会标一句「已结束」。 */
     val expired: Boolean = false,
     // 旧快照没有课程定位参数，仍须能恢复已读状态和通知正文。
     val courseId: String? = null,
