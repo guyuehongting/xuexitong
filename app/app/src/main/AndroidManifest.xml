@@ -22,9 +22,15 @@
         <activity android:name=".ui.LoginActivity" android:exported="false" />
         <activity android:name=".ui.HomeworkWebActivity" android:exported="false" />
 
+        <!--
+            必须 exported="true"：AppWidgetProvider 是由系统 AppWidgetManager 跨进程绑定的，
+            桌面 launcher 也要能查询到它才会在小组件列表里列出来。
+            设成 false 时编译、安装都不报错，但桌面里根本找不到这个小组件（真机踩过）。
+            暴露面只有 APPWIDGET_UPDATE 广播（只带 widget id），不含敏感数据。
+        -->
         <receiver
             android:name=".widget.TodayClassesWidgetReceiver"
-            android:exported="false"
+            android:exported="true"
             android:label="@string/widget_today_classes">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
