@@ -263,7 +263,10 @@ internal class ReminderRuntime private constructor(private val context: Applicat
             val lines = entries.map { "${it.courseName} · ${it.title}" }
             val notification = buildReminderNotification(context, ReminderChannel.GENERAL, tap(open), title,
                 notificationStyle(lines), Bundle(), clock.nowMillis())
-            val tag = newHomeworkTag(owner)
+            // 同一批新作业用同一个 tag（重复同步不会重复提醒），不同批次各发一条。
+            val batch = entries.mapNotNull { it.reminderId }.sorted().joinToString(",")
+                .hashCode().toUInt().toString(16)
+            val tag = newHomeworkTag(owner, batch)
             notifications.notify(tag, 0, notification)
             if (!stillCurrent()) notifications.cancel(tag, 0)
         }

@@ -14,8 +14,12 @@ internal fun groupNoticesByCourse(entries: List<InboxNotice>): Map<String, List<
 
 internal fun discoveredNoticeTag(owner: String, group: String): String = "notice:$owner:$group"
 
-/** 新作业通知的固定 tag：同一账号只留最新一条，不随作业数量增长。 */
-internal fun newHomeworkTag(owner: String): String = "homework-new:$owner"
+/**
+ * 新作业通知的 tag：按「这一批新作业」区分。
+ * 用固定 tag 时，同一天第二次新作业会被系统当成静默更新，通知栏里看不到；
+ * 同一批重复同步仍落到同一个 tag，不会重复提醒。
+ */
+internal fun newHomeworkTag(owner: String, batch: String): String = "homework-new:$owner:$batch"
 
 internal fun discoveredCourseGroups(entries: List<InboxNotice>): Map<String, List<InboxNotice>> =
     groupNoticesByCourse(entries.filterNot { it.notice.expired }).mapValues { (_, group) ->

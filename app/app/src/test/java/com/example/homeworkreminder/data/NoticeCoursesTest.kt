@@ -53,4 +53,13 @@ class NoticeCoursesTest {
         assertEquals(listOf("10", "20", "30", "课程 A&B"),
             listOf("courseId", "classId", "cpi", "courseName").map { url.queryParameter(it) })
     }
+
+    @Test
+    fun newHomeworkTagSeparatesBatchesButNotRepeats() {
+        // 固定 tag 会让同一天第二次新作业被当成静默更新，通知栏里看不到。
+        assertNotEquals(newHomeworkTag("owner", "batch1"), newHomeworkTag("owner", "batch2"))
+        assertEquals(newHomeworkTag("owner", "batch1"), newHomeworkTag("owner", "batch1"))
+        assertNotEquals(newHomeworkTag("a", "b"), newHomeworkTag("b", "a"))
+    }
 }
+
