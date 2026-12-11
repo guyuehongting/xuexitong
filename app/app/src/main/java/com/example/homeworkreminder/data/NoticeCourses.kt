@@ -33,3 +33,49 @@ internal fun Notice.courseActivitiesUrl(): String? {
         .addQueryParameter("cpi", cpi.orEmpty())
         .build().toString()
 }
+
+/** 收件箱只留最近两个月，再早的活动学习通那边也翻不到，留着只会把页面撑长。 */
+internal const val NOTICE_RETENTION_MILLIS = 60L * 24 * 60 * 60 * 1000
+
+/**
+ * 排序用的时间戳。开始时间优先——活动可能还没结束，但「什么时候发生的」更稳定；
+ * 旧快照没有开始时间时退回结束时间，两者都没有才给 0。
+ */
+internal fun noticeTimeMillis(notice: Notice): Long =
+    notice.startTimeMillis ?: notice.endTimeMillis ?: 0L
+
+/**
+ * 按课程分组，但顺序全部按时间走：
+ * 组内按时间倒序，组之间按各组最新一条的时间倒序。
+ * 旧的 [groupNoticesByCourse] 保持原样，通知投递那边依赖它的插入顺序。
+ */
+internal fun sortedNoticeGroups(entries: List<InboxNotice>): List<Pair<String, List<InboxNotice>>> =
+    groupNoticesByCourse(entries)
+        .mapValues { (_, group) -> group.sortedByDescending { noticeTimeMillis(it.notice) } }
+        .toList()
+        .sortedByDescending { (_, group) -> group.maxOfOrNull { noticeTimeMillis(it.notice) } ?: 0L }
+
+/**
+ * 裁掉两个月以外的条目。时间未知（0）的保留——没有证据说明它旧，宁可多显示一条。
+ * seenKeys / readKeys 不跟着裁：裁掉会让「暂时消失又回来」的活动被当成新通知重复弹。
+ */
+internal fun pruneOldNotices(items: List<Notice>, nowMillis: Long): List<Notice> =
+    items.filter {
+        val at = noticeTimeMillis(it)
+        at == 0L || nowMillis - at <= NOTICE_RETENTION_MILLIS
+    }
+
+/** 组头用的相对日期：今天 / 昨天 / N 天前 / 9月30日。 */
+internal fun relativeDayLabel(millis: Long, nowMillis: Long): String? {
+    if (millis <= 0L) return null
+    val zone = java.time.ZoneId.systemDefault()
+    val day = java.time.Instant.ofEpochMilli(millis).atZone(zone).toLocalDate()
+    val today = java.time.Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
+    return when {
+        day == today -> "今天"
+        day == today.minusDays(1) -> "昨天"
+        day.isAfter(today.minusDays(7)) -> "${java.time.temporal.ChronoUnit.DAYS.between(day, today)} 天前"
+        day.year == today.year -> "${day.monthValue}月${day.dayOfMonth}日"
+        else -> "${day.year}年${day.monthValue}月${day.dayOfMonth}日"
+    }
+}

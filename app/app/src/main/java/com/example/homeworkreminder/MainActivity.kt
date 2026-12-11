@@ -267,6 +267,10 @@ class MainActivity : ComponentActivity() {
                     }) { modifier ->
                         val owner = account
                         val ownerMarker = remember(owner) { owner?.let { HomeworkCache.ownerKey(it) } }
+                        // 「通知」按钮上的红点：没进收件箱也要能看出有新东西。
+                        // 演示模式下看演示数据，否则看真实收件箱。
+                        val noticeUnread = (if (owner == null && TestMode.demoMode) demoNotices else inboxNotices)
+                            .any { !it.isRead }
                         key(ownerMarker ?: "offline") {
                             val homeworkState = rememberSaveableStateHolder()
                             if (inboxOpen) {
@@ -318,6 +322,7 @@ class MainActivity : ComponentActivity() {
                                         cacheAccountUnconfirmed = cacheAccountUnconfirmed,
                                         reminderTarget = reminderTarget,
                                         onReminderTargetShown = { reminderTarget = null },
+                                        noticeUnread = noticeUnread,
                                         onOpenNotices = ::openNoticeInbox,
                                     )
                                 }

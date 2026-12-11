@@ -148,6 +148,8 @@ internal fun HomeworkScreen(
     loginExpired: Boolean = false,
     reminderTarget: String? = null,
     onReminderTargetShown: () -> Unit = {},
+    /** 收件箱里有未读时给「通知」按钮点个红点，不用先点进去才知道有新东西。 */
+    noticeUnread: Boolean = false,
     onOpenNotices: () -> Unit,
 ) {
     val listState = rememberLazyListState()
@@ -187,7 +189,7 @@ internal fun HomeworkScreen(
     BackHandler(enabled = activeModule != null) { module = null }
     Column(modifier.fillMaxSize()) {
         HomeworkSummaryBar(snapshot, partitions, now, syncing, onSync, showingCache,
-            activeModule ?: HomeworkSection.PENDING, onOpenNotices) {
+            activeModule ?: HomeworkSection.PENDING, onOpenNotices, noticeUnread = noticeUnread) {
             module = it.takeUnless { section -> section == HomeworkSection.PENDING }
         }
         HomeworkNotice(
@@ -317,6 +319,7 @@ private fun HomeworkSummaryBar(
     showingCache: Boolean,
     selectedSection: HomeworkSection,
     onOpenNotices: () -> Unit,
+    noticeUnread: Boolean = false,
     onOpenModule: (HomeworkSection) -> Unit,
 ) {
     Surface(color = MaterialTheme.colorScheme.surface) {
@@ -326,7 +329,13 @@ private fun HomeworkSummaryBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TypewriterTitle("作业", Modifier.weight(1f))
-                TextButton(onClick = onOpenNotices) { Text("通知") }
+                TextButton(onClick = onOpenNotices) {
+                    Text("通知")
+                    if (noticeUnread) {
+                        Spacer(Modifier.width(4.dp))
+                        UnreadDot(size = 6)
+                    }
+                }
                 IconButton(onClick = onSync, enabled = !syncing) {
                     Icon(Icons.Outlined.Refresh, contentDescription = "同步作业")
                 }

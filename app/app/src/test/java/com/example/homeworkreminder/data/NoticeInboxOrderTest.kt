@@ -1,0 +1,85 @@
+package com.example.homeworkreminder.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+import java.time.LocalDate
+import java.time.ZoneId
+
+class NoticeInboxOrderTest {
+    private val zone: ZoneId = ZoneId.systemDefault()
+
+    private fun daysAgo(days: Long): Long =
+        LocalDate.now(zone).minusDays(days).atStartOfDay(zone).toInstant().toEpochMilli()
+
+    private fun entry(key: String, courseId: String, at: Long, read: Boolean = false) =
+        InboxNotice("activity", "课程通知",
+            Notice(key, key, "课程$courseId", null, true, startTimeMillis = at, courseId = courseId),
+            isRead = read)
+
+    private fun noticeAt(at: Long?): Notice =
+        Notice("k", "标题", "课程", null, true, startTimeMillis = at)
+
+    @Test
+    fun groupsSortInsideAndBetweenByTime() {
+        val now = daysAgo(0)
+        // A 组两条（旧、新），B 组一条在中间；组顺序应让最新一条的 A 排前面。
+        val groups = sortedNoticeGroups(listOf(
+            entry("a-old", "A", now - 5_000),
+            entry("b", "B", now - 3_000),
+            entry("a-new", "A", now - 1_000),
+        ))
+        assertEquals(listOf("course:A", "course:B"), groups.map { it.first })
+        // 组内也是新的在前，不是插入顺序。
+        assertEquals(listOf("a-new", "a-old"), groups.first().second.map { it.notice.key })
+    }
+
+    @Test
+    fun keepsNoticesWithinTwoMonths() {
+        val now = daysAgo(0)
+        val kept = pruneOldNotices(listOf(noticeAt(now - 59L * 24 * 60 * 60 * 1000)), now)
+        assertEquals(1, kept.size)
+        val dropped = pruneOldNotices(listOf(noticeAt(now - 61L * 24 * 60 * 60 * 1000)), now)
+        assertEquals(0, dropped.size)
+    }
+
+    @Test
+    fun keepsNoticesWithUnknownTime() {
+        // 没有时间戳就没有证据说明它旧，宁可多留一条也不要凭空丢通知。
+        val now = daysAgo(0)
+        assertEquals(1, pruneOldNotices(listOf(noticeAt(null)), now).size)
+    }
+
+    @Test
+    fun retentionBoundaryIsInclusive() {
+        val now = daysAgo(0)
+        val exactly = now - NOTICE_RETENTION_MILLIS
+        assertEquals(1, pruneOldNotices(listOf(noticeAt(exactly)), now).size)
+        assertEquals(0, pruneOldNotices(listOf(noticeAt(exactly - 1)), now).size)
+    }
+
+    @Test
+    fun relativeDayLabelUsesFriendlyUnits() {
+        val now = daysAgo(0)
+        assertEquals("今天", relativeDayLabel(daysAgo(0), now))
+        assertEquals("昨天", relativeDayLabel(daysAgo(1), now))
+        assertEquals("3 天前", relativeDayLabel(daysAgo(3), now))
+        assertNull(relativeDayLabel(0L, now))
+    }
+
+    @Test
+    fun relativeDayLabelFallsBackToDateWhenOlderThanAWeek() {
+        val now = daysAgo(0)
+        val old = LocalDate.now(zone).minusDays(40).atStartOfDay(zone).toInstant().toEpochMilli()
+        val label = relativeDayLabel(old, now)!!
+        // 同一年的显示「M月D日」，不重复年份。
+        assertEquals("${LocalDate.now(zone).minusDays(40).monthValue}月${LocalDate.now(zone).minusDays(40).dayOfMonth}日", label)
+    }
+
+    @Test
+    fun relativeDayLabelKeepsYearAcrossNewYear() {
+        val now = daysAgo(0)
+        val lastYear = LocalDate.of(2025, 12, 31).atStartOfDay(zone).toInstant().toEpochMilli()
+        assertEquals("2025年12月31日", relativeDayLabel(lastYear, now))
+    }
+}

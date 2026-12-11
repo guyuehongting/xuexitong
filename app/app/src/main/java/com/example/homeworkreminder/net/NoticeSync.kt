@@ -3,6 +3,7 @@ package com.example.homeworkreminder.net
 import com.example.homeworkreminder.data.HomeworkCache
 import com.example.homeworkreminder.data.InboxNotice
 import com.example.homeworkreminder.data.NoticeSnapshot
+import com.example.homeworkreminder.data.pruneOldNotices
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -31,7 +32,8 @@ internal class NoticeSync(
         data object SessionChanged : Result
     }
 
-    fun restore(account: String): List<InboxNotice> = restoreNoticeInbox(account, sources, load)
+    fun restore(account: String, nowMillis: Long = System.currentTimeMillis()): List<InboxNotice> =
+        restoreNoticeInbox(account, sources, load, nowMillis)
 
     suspend fun markRead(account: String, entry: InboxNotice, stillCurrent: () -> Boolean): Boolean {
         val job = currentCoroutineContext()[Job]
@@ -98,7 +100,8 @@ internal class NoticeSync(
                     val expiredKeys = stable.filter { it.expired }.map { it.key }
                     val batchSeen = deliverable.map { it.key }.toSet() + expiredKeys
                     val next = NoticeSnapshot(
-                        nowMillis(), items, seen + batchSeen, previous?.readKeys.orEmpty(),
+                        // 只存最近两个月：更早的活动学习通里也翻不到，留着只会把页面撑长。
+                        nowMillis(), pruneOldNotices(items, nowMillis()), seen + batchSeen, previous?.readKeys.orEmpty(),
                     )
                     if (!save(owner, source.id, next, current)) return@withLock null
                     if (batchSeen.isNotEmpty()) freshSeen[source.id] = batchSeen
@@ -155,10 +158,14 @@ internal fun restoreNoticeInbox(
     account: String,
     sources: List<NoticeSource>,
     load: (String, String) -> NoticeSnapshot?,
+    // 旧快照是裁剪前存下的，读的时候也要过一遍，不然装上新版还要等一次同步才变短。
+    nowMillis: Long = System.currentTimeMillis(),
 ): List<InboxNotice> {
     val owner = HomeworkCache.ownerKey(account)
     return sources.flatMap { source ->
         val saved = load(owner, source.id) ?: return@flatMap emptyList()
-        saved.items.map { InboxNotice(source.id, source.name, it, it.key in saved.readKeys) }
+        pruneOldNotices(saved.items, nowMillis).map {
+            InboxNotice(source.id, source.name, it, it.key in saved.readKeys)
+        }
     }
 }
