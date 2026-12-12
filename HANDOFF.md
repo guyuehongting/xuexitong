@@ -1,7 +1,7 @@
 # 交接文档 — 作业提醒（cy学习通）
 
 > 写给下一个对话的 Agent。读完这份就能接上，不需要翻历史。
-> 生成时间：2026-12-12 14:20 · 分支 `main` · 最新提交 `5b0952e` · 工作树干净
+> 生成时间：2026-12-12 14:36 · 分支 `main` · 最新提交 `6a2e436` · 工作树干净
 
 ---
 
@@ -12,9 +12,9 @@
 | 仓库 | `E:\xuexitong`（**cwd 就是项目根**） |
 | 技术栈 | Android Kotlin + Jetpack Compose，Gradle 工程在 `app/`，源码 `app/app/src/` |
 | 包名 | `com.example.homeworkreminder`（debug 变体加后缀 `.demo`） |
-| 版本 | versionName `0.1.25` / versionCode `26`；minSdk 26 / target 35 / compile 36 |
+| 版本 | versionName `0.1.26` / versionCode `27`；minSdk 26 / target 35 / compile 36 |
 | 关键依赖 | Glance 1.1.1（桌面小组件）、WorkManager、OkHttp、kotlinx-coroutines |
-| 测试 | **413 项，0 失败**（只增不减） |
+| 测试 | **415 项，0 失败**（只增不减） |
 | 远程 | `https://github.com/guyuehongting/xuexitong.git`，分支 `main` |
 
 ### 硬约束（违反会返工）
@@ -38,7 +38,23 @@ MSYS_NO_PATHCONV=1 E:/android-sdk/platform-tools/adb.exe devices
 
 ## 2. 已完成的工作（由新到旧）
 
-### 本轮 `5b0952e` — 打开活动页不再白等一秒半
+### 本轮 `6a2e436` — 审核后修掉预热 WebView 的三个真实失效场景
+
+让 `workbuddy/kimi-k3.1-pro` 子会话审了 `5b0952e`（delegation `6349bcff-4ec5-4562-92c1-6e5c35a8c608`），它查出三条代码可确认的问题，逐条核实后都成立：
+
+1. **旋转/切深色模式后预热永久失效**：配置变更重建 Activity → `onDestroy` 里 `release()` 销毁实例，但 `started` 没重置，之后 `begin()` 永远 false。
+   - `release()` 现在把状态整体退回去（`started`/`browser`/`loadedUrl`/`pendingUrl`）。
+   - 配置变更时干脆不 `release()`（实例已改用 `application context`，不会泄漏 Activity），省掉重建时再付一次 Chromium 初始化。
+2. **点通知冷启动时后台预热抢主线程**：MainActivity 被 `HomeworkWebActivity` 盖住后，原来那个 900ms 定时任务仍会醒来建第二个 WebView。改成 `lifecycle.repeatOnLifecycle(RESUMED)`，后台不预热。真机确认：点通知冷启动全程无 `WARM_UP` 事件。
+3. **隐藏实例没有导航白名单**：初始 URL 在白名单内，但 302 / `location` 跳转能把请求带出站外。补 `shouldOverrideUrlLoading` + `onPageStarted` 兜底，与可见页面共用 `HomeworkPage.allowed`。
+
+顺手两处：实例没建好时的预取先排队（`pendingUrl`），建好后直接拉它（原来这次预取会白丢）；主框架请求失败清掉 `loadedUrl`，一次断网不该让这个地址整个进程内不再重试。
+
+真机（Samsung Android 10，`0.1.26`/27）：冷进程点通知 **1.23s** 上屏；**旋转后**点通知 1.03s 且没有重建 WebView；**退出 Activity 后重开** `WARM_UP` 重新触发（原 bug 已修）；点通知冷启动无 `WARM_UP`。测试 413 → **415**。
+
+> 审核第 4 条（预取会给学习通发真实 GET，可能被记成已查看）**没有采纳为修复**：没有实测证据，也没法从代码证明。保留现状并作为已知风险记在 §4。
+
+### `5b0952e` — 打开活动页不再白等一秒半
 
 用户反馈「点通知要等 2 秒」。用 logcat 打点 + CDP `performance` 拆开看，服务器 TTFB 只要 60ms，慢的全在 App 侧和冷缓存：Chromium 首次初始化约 0.3s、到 `mobilewx` 的握手约 0.28s、页面共享 CSS/JS 冷缓存约 0.6s。
 
@@ -132,6 +148,20 @@ MSYS_NO_PATHCONV=1 E:/android-sdk/platform-tools/adb.exe devices
 
 **建会话时踩的坑**：主会话所在渠道（magpie 反代）的模型列表里**没有 `gpt-6.2-sol`**，直接派会被拒（`创建协作子会话模型不属于当前渠道或未启用`）。正确做法：先建一个「待命」子会话，让用户在界面里换到有该模型的渠道，再用 `continue_delegation` 派任务。
 
+**审核会话（本轮新增，可直接续用）**：
+
+| 项 | 值 |
+|---|---|
+| **delegationId** | `6349bcff-4ec5-4562-92c1-6e5c35a8c608` |
+| childSessionId | `04821855-0f54-43ac-ba3b-f461954804ce` |
+| 模型 | `workbuddy/kimi-k3.1-pro`（主渠道自带，不用换渠道） |
+| taskKey | `review-webview-warmup-2026-12-12` |
+| 角色 | 只读审核（审出 `6a2e436` 那三个问题） |
+| 状态 | `completed`，`resumable: true` |
+| brief | `.tmp/team/review-brief.md`（可复制给下一个审核任务改） |
+
+选模型的依据：主渠道（`7180e098` magpie 反代）18 个模型里大多数是 flash 档，审代码要长上下文 + 推理深度，选非 flash 的 pro 档；`kimi-k3.1-pro` 与主会话的 `deepseek-v4.1-flash` 不同家族，能避开同源盲区。备选 `minimax-code/MiniMax-M4`。
+
 | 项 | 值 |
 |---|---|
 | **delegationId** | `eaaf9635-ca7d-4aa7-8e46-357c15ff7d58` |
@@ -197,9 +227,10 @@ MSYS_NO_PATHCONV=1 E:/android-sdk/platform-tools/adb.exe devices
 ### 本轮遗留
 
 10. **预取依赖「第一条未读」这条假设**：如果用户总是点列表里靠后的条目，预取那一次就白花。目前没有统计手段验证命中率。
-11. **预取会给学习通多发一次 GET**：限白名单内的活动页，但 45 型（课程通知）也会被预取。如果发现学习通侧有「已查看」之类副作用，把 `preloadTarget` 收窄到签到 2/74 即可，或直接注掉 `MainActivity` 里那个 `LaunchedEffect`。
+11. **预取会给学习通多发一次 GET**：限白名单内的活动页，但 45 型（课程通知）也会被预取。审核明确提过这条：学习通会不会因此记「已查看」无法从代码证明，也没实测手段。保留现状，如果日后发现侧有状态变化，把 `preloadTarget` 收窄到签到 2/74，或直接注掉 `MainActivity` 里那个 `LaunchedEffect`。
 12. **进一步提速的未做选项**：把 WebView 常驻 `MainActivity`（不跳 Activity）能再省掉剩余 448ms 白屏，但要重做返回键、生命周期与提交探针，风险大于收益。
 13. **进度条没截到图**：`screencap` 太慢（>500ms），截到的都是已经上屏的帧。只能从 `PAGE_COMMIT` 事件确认它会收起来。
+14. **冷进程点通知仍有 ~1 秒是进程启动**：实测 `START u0` → `SESSION` 就占 1.0s（Application 初始化 + Compose 首帧），预热帮不上这段——那时还没有机会预热。想再省得减少 Application 启动开销，不是 WebView 的事。
 
 ### 上轮遗留
 
@@ -337,7 +368,7 @@ adb 路径 `E:/android-sdk/platform-tools/adb.exe`，路径含 `/` 需 `MSYS_NO_
    ```bash
    cd app && ./gradlew --offline testDebugUnitTest --no-build-cache
    ```
-   期望 **413 项 0 失败**。
+   期望 **415 项 0 失败**。
 4. 要写代码 → `continue_delegation(delegationId: "0f8d33c2-10b5-4004-8508-9ec397488a1f")`（或 `eaaf9635-...`），brief 写到 `.tmp/team/<新代号>-brief.md`。
    ⚠️ `gpt-6.2-sol` 不在主会话渠道（magpie 反代）的模型列表里，直接派会被拒。先建「待命」子会话 → 让用户换模型 → 再 `continue_delegation` 派活。
 5. 要接着 A~H 某条线 → 读对应 `.tmp/team/<代号>-brief.md` 重建子会话。
@@ -349,5 +380,5 @@ adb 路径 `E:/android-sdk/platform-tools/adb.exe`，路径含 `/` 需 `MSYS_NO_
 2. **给同步提速做同机对照** —— 临时把并发数改成 1 跑一次，拿到真实基线，替代现在的推算。
 3. ~~`POST_NOTIFICATIONS` 首次进入提示~~ —— 已做（`fd10349`）；剩下的只是 Android 13+ 真机看一次授权框，Xiaomi 在线时顺手验。
 
-> 本轮已完成：打开活动页提速（`5b0952e`），点通知到内容上屏 1.64s → 1.18s。
-> 下一步可选：等 Xiaomi 上线验 Android 13+ 授权框；或者从 §4「可选优化方向」挑。
+> 本轮已完成：打开活动页提速（`5b0952e`）+ 审核后修掉三个失效场景（`6a2e436`）。
+> 下一步可选：等 Xiaomi 上线验 Android 13+ 授权框；或者从 §4 里挑。
