@@ -1,7 +1,7 @@
 # 交接文档 — 作业提醒（cy学习通）
 
 > 写给下一个对话的 Agent。读完这份就能接上，不需要翻历史。
-> 生成时间：2026-12-12 13:45 · 分支 `main` · 最新提交 `f294a05` · 工作树干净
+> 生成时间：2026-12-12 14:20 · 分支 `main` · 最新提交 `5b0952e` · 工作树干净
 
 ---
 
@@ -12,9 +12,9 @@
 | 仓库 | `E:\xuexitong`（**cwd 就是项目根**） |
 | 技术栈 | Android Kotlin + Jetpack Compose，Gradle 工程在 `app/`，源码 `app/app/src/` |
 | 包名 | `com.example.homeworkreminder`（debug 变体加后缀 `.demo`） |
-| 版本 | versionName `0.1.24` / versionCode `25`；minSdk 26 / target 35 / compile 36 |
+| 版本 | versionName `0.1.25` / versionCode `26`；minSdk 26 / target 35 / compile 36 |
 | 关键依赖 | Glance 1.1.1（桌面小组件）、WorkManager、OkHttp、kotlinx-coroutines |
-| 测试 | **409 项，0 失败**（只增不减） |
+| 测试 | **413 项，0 失败**（只增不减） |
 | 远程 | `https://github.com/guyuehongting/xuexitong.git`，分支 `main` |
 
 ### 硬约束（违反会返工）
@@ -38,7 +38,17 @@ MSYS_NO_PATHCONV=1 E:/android-sdk/platform-tools/adb.exe devices
 
 ## 2. 已完成的工作（由新到旧）
 
-### 本轮 `f294a05` — 课程通知点开直达活动详情页
+### 本轮 `5b0952e` — 打开活动页不再白等一秒半
+
+用户反馈「点通知要等 2 秒」。用 logcat 打点 + CDP `performance` 拆开看，服务器 TTFB 只要 60ms，慢的全在 App 侧和冷缓存：Chromium 首次初始化约 0.3s、到 `mobilewx` 的握手约 0.28s、页面共享 CSS/JS 冷缓存约 0.6s。
+
+- 新增 `ui/WebViewWarmUp.kt`：首帧后 900ms 建一个隐藏 WebView 拉同域小文件（`properties/language.properties`），把 Chromium 和连接先付掉；收件箱出现后再 `preload` 预取「最可能被点的那条活动页」（`data/NoticeActivityUrl.kt` 的 `preloadTarget`：优先第一条未读且能直达的）。页面 `onPageFinished` 后立刻清成 `about:blank`，否则百度地图和统计脚本会在后台一直跑定时器。
+- 课程页首屏前给一条 2dp `LinearProgressIndicator`：用 `WebViewClient.onPageCommitVisible` 判断「真上屏了」，比 `onPageFinished` 早 1 秒左右。`failed` 时不显示（否则会永远转圈）。
+- 打开网页不要系统转场动画（`overridePendingTransition(0, 0)`）。
+- 真机（Samsung Android 10，冷进程 + 删 `cache/WebView/Default/HTTP Cache`，各 3 次取中位）：**1.64s → 1.18s**；白屏段 **711ms → 448ms**。最后一次终验 853ms。
+- 测试 409 → **413**，0 失败。
+
+### `f294a05` — 课程通知点开直达活动详情页
 
 以前收件箱点一条课程活动只打开**课程活动列表页**，用户还得在列表里自己找一遍。
 现在按学习通 H5 自己的 `readActive(id)` 映射（真机抓到的 `/widget/weixin/stucourse/stuActiveListView` 源码，存档 `.tmp/team/active-list-view.html` 第 421–850 行）直接打开该活动自己的页面。
@@ -117,7 +127,7 @@ MSYS_NO_PATHCONV=1 E:/android-sdk/platform-tools/adb.exe devices
 | childSessionId | `fc1003b1-e6d2-4c49-88b2-5eb11738518c` |
 | 模型 | `gpt-6.2-sol`（在 `1346ca66` 渠道） |
 | taskKey | `notice-activity-url-standby` |
-| 角色 | 写代码（本轮 `f294a05`） |
+| 角色 | 写代码（`f294a05`；`5b0952e` 的提速是本 Agent 自己改的） |
 | 状态 | `completed`，`resumable: true` |
 
 **建会话时踩的坑**：主会话所在渠道（magpie 反代）的模型列表里**没有 `gpt-6.2-sol`**，直接派会被拒（`创建协作子会话模型不属于当前渠道或未启用`）。正确做法：先建一个「待命」子会话，让用户在界面里换到有该模型的渠道，再用 `continue_delegation` 派任务。
@@ -186,6 +196,13 @@ MSYS_NO_PATHCONV=1 E:/android-sdk/platform-tools/adb.exe devices
 
 ### 本轮遗留
 
+10. **预取依赖「第一条未读」这条假设**：如果用户总是点列表里靠后的条目，预取那一次就白花。目前没有统计手段验证命中率。
+11. **预取会给学习通多发一次 GET**：限白名单内的活动页，但 45 型（课程通知）也会被预取。如果发现学习通侧有「已查看」之类副作用，把 `preloadTarget` 收窄到签到 2/74 即可，或直接注掉 `MainActivity` 里那个 `LaunchedEffect`。
+12. **进一步提速的未做选项**：把 WebView 常驻 `MainActivity`（不跳 Activity）能再省掉剩余 448ms 白屏，但要重做返回键、生命周期与提交探针，风险大于收益。
+13. **进度条没截到图**：`screencap` 太慢（>500ms），截到的都是已经上屏的帧。只能从 `PAGE_COMMIT` 事件确认它会收起来。
+
+### 上轮遗留
+
 4. **通知栏真实投递没走过**：`postDiscovered` 生成链接那段（原始 uid 校验 + `activityDetailUrl`）没有真实的「新活动通知」可等，只用 `am start --es notice.owner/--es notice.courseUrl` 模拟了消费端。
 5. **只真机验了签到（type 2）**：投票/选人/抽签/抢答/评分等的 URL 照学习通 H5 抄的，只有单测覆盖，没有真实活动可点。
 6. **课程通知 45 型抓不到**：`ACTIVITY_TYPES` 不含 45，映射已写好但没有数据能触发。
@@ -235,6 +252,18 @@ MSYS_NO_PATHCONV=1 E:/android-sdk/platform-tools/adb.exe devices
 ## 6. 踩坑记录（省时间用）
 
 ### 本轮新踩
+
+**`am start` 传带 `&` 的 URL 必须给设备 shell 加单引号。**
+`adb shell "am start ... --es notice.courseUrl 'https://...?a=1&b=2'"` 才是对的。少一层引号时 `&` 会把参数截成两个命令，App 收到的是半个 URL。
+
+**用 `--es notice.owner` 模拟通知时，hash 必须现取，不能拿快照里的 `owner`。**
+`receiveReminder` 比的是 `ownerKey(account)`（当前登录账号的 SHA-256）。快照里的 `owner` 可能来自别的账号，拿它测会得到 `keyMatch=false` 然后静默走 `openNoticeInbox()`——看起来像「功能没生效」。现取的办法：临时在 `receiveReminder` 打一行 `NavDiag.event("NOTICE_INTENT ... key=${ownerKey(account)}")`，拿到真值再测（本轮实际值 `2eba62ac...`，与快照里的 `716fcee3...` 不同）。
+
+**测启动速度必须删 WebView 的 HTTP 缓存，否则量的是上次的结果。**
+`run-as <pkg> rm -rf "cache/WebView/Default/HTTP Cache"`（app 停止状态下）。不删的话第二轮开始全是缓存命中，看不出预热有没有用。
+
+**`screencap` 在这台机器上要 500ms 以上。**
+想截「加载中」的帧截不到，拍下来都已经上屏了。要用 `PAGE_COMMIT` 这类事件日志判定，不要指望截图。
 
 **`am start` 带 `FLAG_ACTIVITY_SINGLE_TOP` 打不到 `onNewIntent`，只要目标 Activity 不在栈顶。**
 验证通知点击链路时，`HomeworkWebActivity` 还压在 `MainActivity` 上面，`am start -f 0x20000000 -n .../MainActivity` 只会「把任务提到前台」，`onNewIntent` 根本不执行，看起来像「新代码没生效」。先 `input keyevent KEYCODE_BACK` 把网页关掉（或先 HOME），确认 `mResumedActivity` 真的是 `MainActivity` 再发 intent。
@@ -308,7 +337,7 @@ adb 路径 `E:/android-sdk/platform-tools/adb.exe`，路径含 `/` 需 `MSYS_NO_
    ```bash
    cd app && ./gradlew --offline testDebugUnitTest --no-build-cache
    ```
-   期望 **409 项 0 失败**。
+   期望 **413 项 0 失败**。
 4. 要写代码 → `continue_delegation(delegationId: "0f8d33c2-10b5-4004-8508-9ec397488a1f")`（或 `eaaf9635-...`），brief 写到 `.tmp/team/<新代号>-brief.md`。
    ⚠️ `gpt-6.2-sol` 不在主会话渠道（magpie 反代）的模型列表里，直接派会被拒。先建「待命」子会话 → 让用户换模型 → 再 `continue_delegation` 派活。
 5. 要接着 A~H 某条线 → 读对应 `.tmp/team/<代号>-brief.md` 重建子会话。
@@ -320,5 +349,5 @@ adb 路径 `E:/android-sdk/platform-tools/adb.exe`，路径含 `/` 需 `MSYS_NO_
 2. **给同步提速做同机对照** —— 临时把并发数改成 1 跑一次，拿到真实基线，替代现在的推算。
 3. ~~`POST_NOTIFICATIONS` 首次进入提示~~ —— 已做（`fd10349`）；剩下的只是 Android 13+ 真机看一次授权框，Xiaomi 在线时顺手验。
 
-> 本轮已完成：课程通知点开直达活动详情页（`f294a05`），上面三件都还需要外部条件。
+> 本轮已完成：打开活动页提速（`5b0952e`），点通知到内容上屏 1.64s → 1.18s。
 > 下一步可选：等 Xiaomi 上线验 Android 13+ 授权框；或者从 §4「可选优化方向」挑。
