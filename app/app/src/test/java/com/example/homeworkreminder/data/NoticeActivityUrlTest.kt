@@ -122,4 +122,23 @@ class NoticeActivityUrlTest {
         assertNull(preloadTarget(listOf(inbox("activity:1", 5, read = false)), "u1"))
         assertNull(preloadTarget(emptyList(), "u1"))
     }
+
+    @Test fun preloadSkipsDrawLotsMissingClassOrCourse() {
+        // 80 型抽签缺 classId/courseId 时 activityDetailUrl 会返回 null，
+        // 不能因为它未读就占住名额，否则预取变成一次空跑。
+        val broken = InboxNotice(
+            "activity", "课程通知",
+            notice(80).copy(key = "activity:1", classId = null), isRead = false,
+        )
+        assertEquals(signUrl("2"), preloadTarget(listOf(broken, inbox("activity:2", 2, read = true)), "u1"))
+    }
+
+    @Test fun preloadWithoutAccountOmitsPuid() {
+        // 账号还没读到也要能热缓存，只是不拼 puid。
+        val notices = listOf(inbox("activity:1", 2, read = false))
+        assertEquals(
+            "https://mobilewx.chaoxing.com/widget/weixin/sign/stuSignController/preSign?activeId=1",
+            preloadTarget(notices, null),
+        )
+    }
 }

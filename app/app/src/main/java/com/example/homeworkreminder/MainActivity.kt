@@ -247,12 +247,17 @@ class MainActivity : ComponentActivity() {
                     withFrameNanos { }
                     autoSyncHomeworkOnLaunch()
                 }
-                // Chromium 首次初始化要占主线程约 0.3 秒，放在首帧之后再付，
-                // 否则用户会看到启动变慢；预热完成后点通知就不再白等。
+                // Chromium 首次初始化要占主线程约 0.3 秒。两个前提：界面已经画完，
+                // 且 MainActivity 真的在前台——点通知直接进网页时它已经退到后台，
+                // 这时再建 WebView 只会跟正在加载的可见页面抢主线程。
                 LaunchedEffect(Unit) {
-                    withFrameNanos { }
-                    delay(WEB_VIEW_WARM_UP_DELAY_MS)
-                    if (WebViewWarmUp.begin()) WebViewWarmUp.warm(this@MainActivity)
+                    lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                        delay(WEB_VIEW_WARM_UP_DELAY_MS)
+                        if (WebViewWarmUp.begin()) {
+                            NavDiag.event("WARM_UP")
+                            WebViewWarmUp.warm(this@MainActivity)
+                        }
+                    }
                 }
                 // 收件箱里最可能被点的是第一条未读活动：先把它拉进缓存，
                 // 真点开时只剩渲染，省掉一轮静态资源下载。
@@ -433,7 +438,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        WebViewWarmUp.release()
+        // 旋转、切深色模式会重建 Activity；这时留着实例（已用 application context，不会泄漏），
+        // 省下重建时再付一次 Chromium 初始化的钱。
+        if (!isChangingConfigurations) WebViewWarmUp.release()
         super.onDestroy()
     }
 
