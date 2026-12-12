@@ -1,7 +1,7 @@
 # 交接文档 — 作业提醒（cy学习通）
 
 > 写给下一个对话的 Agent。读完这份就能接上，不需要翻历史。
-> 生成时间：2026-12-12 13:05 · 分支 `main` · 最新提交 `fd10349` · 工作树干净
+> 生成时间：2026-12-12 13:45 · 分支 `main` · 最新提交 `f294a05` · 工作树干净
 
 ---
 
@@ -12,9 +12,9 @@
 | 仓库 | `E:\xuexitong`（**cwd 就是项目根**） |
 | 技术栈 | Android Kotlin + Jetpack Compose，Gradle 工程在 `app/`，源码 `app/app/src/` |
 | 包名 | `com.example.homeworkreminder`（debug 变体加后缀 `.demo`） |
-| 版本 | versionName `0.1.23` / versionCode `24`；minSdk 26 / target 35 / compile 36 |
+| 版本 | versionName `0.1.24` / versionCode `25`；minSdk 26 / target 35 / compile 36 |
 | 关键依赖 | Glance 1.1.1（桌面小组件）、WorkManager、OkHttp、kotlinx-coroutines |
-| 测试 | **391 项，0 失败**（只增不减） |
+| 测试 | **409 项，0 失败**（只增不减） |
 | 远程 | `https://github.com/guyuehongting/xuexitong.git`，分支 `main` |
 
 ### 硬约束（违反会返工）
@@ -37,6 +37,20 @@ MSYS_NO_PATHCONV=1 E:/android-sdk/platform-tools/adb.exe devices
 ---
 
 ## 2. 已完成的工作（由新到旧）
+
+### 本轮 `f294a05` — 课程通知点开直达活动详情页
+
+以前收件箱点一条课程活动只打开**课程活动列表页**，用户还得在列表里自己找一遍。
+现在按学习通 H5 自己的 `readActive(id)` 映射（真机抓到的 `/widget/weixin/stucourse/stuActiveListView` 源码，存档 `.tmp/team/active-list-view.html` 第 421–850 行）直接打开该活动自己的页面。
+
+- `Notice` 增加 `activeType`（可空，旧快照照常解出），`parseCourseActivities` 写入；取不到就留 null，不猜。
+- 新增 `data/NoticeActivityUrl.kt`：`activityDetailUrl(uid)` 覆盖签到 2/74、投票 43、选人 11、抽签 59/80、抢答 4、随堂练习 42、问卷 14、评分 23、课程通知 45。类型未知、活动 ID 非数字、80 型抽签缺 classId/courseId 一律返回 null。
+- 讨论 5 / 章节 48 / 资源 44 / 群聊 46 / 同步课堂 51 / 分组任务 35 / 教案 57 / 64 / 69 / 77 需要额外接口或 `content` 里的地址，这些字段没存，继续退回课程活动页（行为不变）。
+- 通知栏那条课程通知点开同样直达：`EXTRA_NOTICE_COURSE_URL` 过去是**读了就丢的死代码**，现在真正消费；`postDiscovered` 用原始 uid（`currentAccount()`，且校验 `ownerKey(uid) == owner`）生成链接。
+- 安全：`HomeworkPage.noticeTarget` 只放行「host + 具体 path」白名单（课程列表 + 上面 10 条活动路由），**不是只校验域名**。真机验证外域、同域其他路径都被拒。
+- `shouldOpenNoticeCourse` 改名 `canOpenNoticePage`，它已经不只管课程页。
+- 真机（Samsung Android 10）：force-stop 冷启动 → 作业 → 通知 → 展开理论力学 → 点「二十四」→ 直接到 `preSign?activeId=1000185206188&puid=403774644`，渲染「签到结果」；用 `am start --es notice.owner/--es notice.courseUrl` 模拟通知点击同样直达。
+- 测试 391 → **409**，0 失败。
 
 ### 本轮 `fd10349` — 补上通知权限缺口
 
@@ -99,6 +113,17 @@ MSYS_NO_PATHCONV=1 E:/android-sdk/platform-tools/adb.exe devices
 
 | 项 | 值 |
 |---|---|
+| **delegationId** | `0f8d33c2-10b5-4004-8508-9ec397488a1f` |
+| childSessionId | `fc1003b1-e6d2-4c49-88b2-5eb11738518c` |
+| 模型 | `gpt-6.2-sol`（在 `1346ca66` 渠道） |
+| taskKey | `notice-activity-url-standby` |
+| 角色 | 写代码（本轮 `f294a05`） |
+| 状态 | `completed`，`resumable: true` |
+
+**建会话时踩的坑**：主会话所在渠道（magpie 反代）的模型列表里**没有 `gpt-6.2-sol`**，直接派会被拒（`创建协作子会话模型不属于当前渠道或未启用`）。正确做法：先建一个「待命」子会话，让用户在界面里换到有该模型的渠道，再用 `continue_delegation` 派任务。
+
+| 项 | 值 |
+|---|---|
 | **delegationId** | `eaaf9635-ca7d-4aa7-8e46-357c15ff7d58` |
 | childSessionId | `4763244e-835b-481a-8892-f133842db0e7` |
 | 模型 | `gpt-6.2-sol` |
@@ -137,6 +162,7 @@ MSYS_NO_PATHCONV=1 E:/android-sdk/platform-tools/adb.exe devices
 | G | `.tmp/team/G-brief.md` | 第 G 轮改动 |
 | H | `.tmp/team/H-brief.md` | 第 H 轮审核修复 |
 | I | `.tmp/team/I-brief.md` | **本轮**：通知直达 + 并发提速 + 补链（产出 `2321b39`） |
+| J | `.tmp/team/J-brief.md` | **本轮**：课程通知点开直达活动详情页（产出 `f294a05`） |
 
 对应的产出记录在同名 `-out.md`（部分有）。brief 是自包含的，重读就能重建任务。
 
@@ -160,9 +186,12 @@ MSYS_NO_PATHCONV=1 E:/android-sdk/platform-tools/adb.exe devices
 
 ### 本轮遗留
 
-4. **改动前的同步耗时基线没测**：8.8 秒是绝对值，没有同机对照。并发 2 的理论提速是推算不是实测。
-5. **429 降级只有单测覆盖**：真实风控没触发过，真遇上会不会被学习通加重限流不清楚。
-6. **本地详情页 fallback 真机没走到**：所有条目都有 `courseId`，那条分支只在单测里验证。
+4. **通知栏真实投递没走过**：`postDiscovered` 生成链接那段（原始 uid 校验 + `activityDetailUrl`）没有真实的「新活动通知」可等，只用 `am start --es notice.owner/--es notice.courseUrl` 模拟了消费端。
+5. **只真机验了签到（type 2）**：投票/选人/抽签/抢答/评分等的 URL 照学习通 H5 抄的，只有单测覆盖，没有真实活动可点。
+6. **课程通知 45 型抓不到**：`ACTIVITY_TYPES` 不含 45，映射已写好但没有数据能触发。
+7. **改动前的同步耗时基线没测**：8.8 秒是绝对值，没有同机对照。并发 2 的理论提速是推算不是实测。
+8. **429 降级只有单测覆盖**：真实风控没触发过，真遇上会不会被学习通加重限流不清楚。
+9. **本地详情页 fallback 真机没走到**：所有条目都有 `courseId`，那条分支只在单测里验证。
 
 ### 更早的遗留
 
@@ -206,6 +235,16 @@ MSYS_NO_PATHCONV=1 E:/android-sdk/platform-tools/adb.exe devices
 ## 6. 踩坑记录（省时间用）
 
 ### 本轮新踩
+
+**`am start` 带 `FLAG_ACTIVITY_SINGLE_TOP` 打不到 `onNewIntent`，只要目标 Activity 不在栈顶。**
+验证通知点击链路时，`HomeworkWebActivity` 还压在 `MainActivity` 上面，`am start -f 0x20000000 -n .../MainActivity` 只会「把任务提到前台」，`onNewIntent` 根本不执行，看起来像「新代码没生效」。先 `input keyevent KEYCODE_BACK` 把网页关掉（或先 HOME），确认 `mResumedActivity` 真的是 `MainActivity` 再发 intent。
+
+**WebView 的 devtools socket 名字随进程变。** `webview_devtools_remote_<pid>` 每次重启都不同，旧 `adb forward tcp:9222` 会指向已死进程，`curl :9222/json` 直接返回空。重新取：
+```bash
+adb shell "cat /proc/net/unix | strings | grep -o 'webview_devtools_remote_[0-9]*' | sort -u"
+adb forward --remove-all tcp:9222 && adb forward tcp:9222 localabstract:webview_devtools_remote_<pid>
+```
+（`cat /proc/net/unix` 在 adb shell 里被当成二进制，直接 grep 会输出 `Binary file matches`，必须过 `strings`。）
 
 **`cmd appops set <pkg> POST_NOTIFICATION ignore` 在 Samsung Android 10 上不影响 `areNotificationsEnabled()`。**
 用它造「通知被关」的状态，app 里读到的仍然是 `true`，提示条不会出现，很容易误判成代码没生效。
@@ -269,8 +308,9 @@ adb 路径 `E:/android-sdk/platform-tools/adb.exe`，路径含 `/` 需 `MSYS_NO_
    ```bash
    cd app && ./gradlew --offline testDebugUnitTest --no-build-cache
    ```
-   期望 **391 项 0 失败**。
-4. 要写代码 → `continue_delegation(delegationId: "eaaf9635-ca7d-4aa7-8e46-357c15ff7d58")`，brief 写到 `.tmp/team/<新代号>-brief.md`。
+   期望 **409 项 0 失败**。
+4. 要写代码 → `continue_delegation(delegationId: "0f8d33c2-10b5-4004-8508-9ec397488a1f")`（或 `eaaf9635-...`），brief 写到 `.tmp/team/<新代号>-brief.md`。
+   ⚠️ `gpt-6.2-sol` 不在主会话渠道（magpie 反代）的模型列表里，直接派会被拒。先建「待命」子会话 → 让用户换模型 → 再 `continue_delegation` 派活。
 5. 要接着 A~H 某条线 → 读对应 `.tmp/team/<代号>-brief.md` 重建子会话。
 6. 改完必须：自己读 diff → 自己跑测试 → 必要时真机验 → 标注未验证项 → 提交并推送（用户已授权 `git commit` / `push`）。
 
@@ -279,3 +319,6 @@ adb 路径 `E:/android-sdk/platform-tools/adb.exe`，路径含 `/` 需 `MSYS_NO_
 1. **「提前 7 天」档的真实验证** —— 等一条 7 天内截止的作业自然进入窗口，或让用户手动导入含近期截止的作业数据。
 2. **给同步提速做同机对照** —— 临时把并发数改成 1 跑一次，拿到真实基线，替代现在的推算。
 3. ~~`POST_NOTIFICATIONS` 首次进入提示~~ —— 已做（`fd10349`）；剩下的只是 Android 13+ 真机看一次授权框，Xiaomi 在线时顺手验。
+
+> 本轮已完成：课程通知点开直达活动详情页（`f294a05`），上面三件都还需要外部条件。
+> 下一步可选：等 Xiaomi 上线验 Android 13+ 授权框；或者从 §4「可选优化方向」挑。
