@@ -128,7 +128,7 @@ import java.io.IOException
 private var autoSyncedOnLaunch = false
 private var expiredLaunchAccount: String? = null
 
-// 留出一帧时间给启动界面，再付 Chromium 初始化这笔账。
+// 等界面真正在前台且画完之后，再付 Chromium 初始化这笔账。
 private const val WEB_VIEW_WARM_UP_DELAY_MS = 900L
 
 private class TabRequest(val tab: Int)
