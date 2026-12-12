@@ -16,11 +16,11 @@ import android.webkit.WebViewClient
  *   到 `mobilewx.chaoxing.com` 的 TCP+TLS 握手。这两笔跟点哪条通知无关，全落在白屏里；
  * - 页面自身 TTFB 只有 60ms，但冷缓存首次上屏要 1.5 秒，缓存热了只要 0.8 秒。
  *
- * 所以在界面空闲时先付掉：留一个隐藏 WebView，先拉一个同域小文件把 Chromium 和连接热起来，
- * 收件箱出现后再把「最可能被点的那条活动页」拉一遍，让共享的 CSS/JS 进 HTTP 缓存。
- * 用户真点开时省下的是初始化 + 握手 + 静态资源下载三段。
+ * 所以在界面空闲时先付掉：留一个隐藏 WebView，先拉一个同域小文件把 Chromium 和连接热起来。
+ * 用户真点开时省下的是初始化 + 握手两段。
  *
- * 实例只建一次，且只在 [warm] 里建；[preload] 不建实例，避免在用户正在看列表时卡一下。
+ * 静态资源那一段（预取具体活动页）做过也量到过约 180ms，但它是给学习通发一次真实 GET，
+ * 无法证明不会把活动标成已查看，收益不值这个不确定性，所以撤掉了。详见 HANDOFF。
  * 任何一步失败都不影响功能，宁可慢也不要崩。
  */
 internal object WebViewWarmUp {
@@ -30,9 +30,6 @@ internal object WebViewWarmUp {
     private var started = false
     private var browser: WebView? = null
     private var loadedUrl: String? = null
-
-    /** 实例还没建时先记下要预取的地址，等 [warm] 建好实例直接拉它，别白跑一趟 CONNECT_URL。 */
-    private var pendingUrl: String? = null
 
     /** 返回 true 表示由本次调用创建预热实例；已经建过返回 false。 */
     fun begin(): Boolean {
@@ -47,12 +44,7 @@ internal object WebViewWarmUp {
      */
     @SuppressLint("SetJavaScriptEnabled")
     fun warm(context: Context, url: String = CONNECT_URL) {
-        // 有排队中的预取就拉它：同一个地址既热连接又热静态资源，比拉小文件划算。
-        val target = pendingUrl ?: url
-        if (target == loadedUrl) {
-            pendingUrl = null
-            return
-        }
+        if (url == loadedUrl) return
         // 用 application 的 context：这个实例活得比某个 Activity 长，绑 Activity 就是泄漏。
         val view = browser ?: runCatching { WebView(context.applicationContext) }.getOrNull()?.also { browser = it }
         if (view == null) {
@@ -60,33 +52,17 @@ internal object WebViewWarmUp {
             started = false
             return
         }
-        pendingUrl = null
         // 预热页不会被看见，但必须真的执行：缓存命中靠的就是它把 CSS/JS 下载下来。
         view.settings.javaScriptEnabled = true
         view.webViewClient = warmClient
-        view.loadUrl(target)
-        loadedUrl = target
-    }
-
-    /**
-     * 预取一个页面。实例还没建就先排队，[warm] 建好后会直接拉它。
-     * 同一个地址只拉一次，重复调用不会反复打学习通。
-     */
-    fun preload(url: String?) {
-        if (url == null || url == loadedUrl) return
-        val view = browser
-        if (view == null) {
-            pendingUrl = url
-            return
-        }
-        warm(view.context, url)
+        view.loadUrl(url)
+        loadedUrl = url
     }
 
     fun release() {
         browser?.destroy()
         browser = null
         loadedUrl = null
-        pendingUrl = null
         // 配置变更会重建 Activity 并走到这里；不重置的话这个进程里就再也不会预热了。
         started = false
     }

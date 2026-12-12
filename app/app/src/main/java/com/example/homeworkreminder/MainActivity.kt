@@ -57,7 +57,6 @@ import com.example.homeworkreminder.data.InboxNotice
 import com.example.homeworkreminder.data.activityDetailUrl
 import com.example.homeworkreminder.data.courseActivitiesUrl
 import com.example.homeworkreminder.data.noticeDetail
-import com.example.homeworkreminder.data.preloadTarget
 import com.example.homeworkreminder.data.canOpenNoticePage
 import com.example.homeworkreminder.net.HomeworkSessionChanged
 import com.example.homeworkreminder.ui.HomeworkPage
@@ -128,6 +127,9 @@ import java.io.IOException
 private var autoSyncedOnLaunch = false
 private var expiredLaunchAccount: String? = null
 
+// 等网页自己上屏之后再把首页补出来，避开两者抢主线程的那一段。
+private const val HANDOFF_COMPOSE_DELAY_MS = 2400L
+
 // 等界面真正在前台且画完之后，再付 Chromium 初始化这笔账。
 private const val WEB_VIEW_WARM_UP_DELAY_MS = 900L
 
@@ -151,7 +153,17 @@ class MainActivity : ComponentActivity() {
     private var syncDiagnostic by mutableStateOf<String?>(null)
     private var cacheAccountUnconfirmed by mutableStateOf(false)
     private var clearingReminderAccount by mutableStateOf(false)
+
+    // 本次 onCreate 已经把用户交给网页，这一屏不会被看到，界面推迟到网页上屏后再建。
+    private var handedOff = false
+
+    // 界面只建一次：交给网页那条路会推迟建，返回时由 onResume 补上。
+    private var composed = false
+    private var resumedOnce = false
     private var reminderRefresh: Job? = null
+
+    // 界面拆到 composeUi() 里之后仍要用；只在 onCreate 里赋一次。
+    private lateinit var prefs: Prefs
     private var reminderError by mutableStateOf<String?>(null)
     private var scheduleEditing by mutableStateOf(false)
     private var error by mutableStateOf<String?>(null)
@@ -209,9 +221,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        NavDiag.event("ACT_START")
         // 作息要先于任何界面读取，课表时间列、当前节高亮和讲解都靠它。
         SchoolPeriods.applyCustom(PeriodTimesStore.load(this))
-        val prefs = Prefs.get(this)
+        prefs = Prefs.get(this)
         autoSyncOnLaunch = prefs.autoSyncOnLaunch()
         motionEnabled = prefs.motionEnabled()
         homeworkDotEnabled = prefs.homeworkDotEnabled()
@@ -229,6 +242,7 @@ class MainActivity : ComponentActivity() {
         }
         account = currentAccount()
         signedIn = account != null
+        NavDiag.event("ACT_PREFS")
         homeworkSync.restoreWithDetails(account).let { (restored, restoredDetails) ->
             snapshot = restored
             details = restoredDetails
@@ -240,7 +254,26 @@ class MainActivity : ComponentActivity() {
         if (TestMode.demoMode) demoNotices = demoInboxWithReadKeys(prefs.demoNoticeReadKeys() + demoRead)
         if (inboxOpen) reloadNoticeInbox()
         receiveNavigation(intent)
+        if (handedOff) {
+            // 点通知直进网页时这一屏用户根本看不到，而它的首帧要 1.1 秒，且和网页在同一个主线程上，
+            // 会把网页的启动一起堵在后面。等网页自己上屏后再补建，返回时界面已经在了。
+            lifecycleScope.launch {
+                delay(HANDOFF_COMPOSE_DELAY_MS)
+                composeUi()
+            }
+            return
+        }
+        composeUi()
+    }
+
+    private fun composeUi() {
+        if (composed) return
+        composed = true
         setContent {
+            LaunchedEffect(Unit) {
+                withFrameNanos { }
+                NavDiag.event("FIRST_FRAME")
+            }
             HomeworkTheme(motionEnabled = motionEnabled) {
                 MatchStatusBarToSurface()
                 LaunchedEffect(Unit) {
@@ -258,12 +291,6 @@ class MainActivity : ComponentActivity() {
                             WebViewWarmUp.warm(this@MainActivity)
                         }
                     }
-                }
-                // 收件箱里最可能被点的是第一条未读活动：先把它拉进缓存，
-                // 真点开时只剩渲染，省掉一轮静态资源下载。
-                LaunchedEffect(inboxOpen, inboxNotices) {
-                    if (!inboxOpen) return@LaunchedEffect
-                    WebViewWarmUp.preload(preloadTarget(inboxNotices, account))
                 }
                 InAppReminderHost()
                 NoticePolling()
@@ -393,6 +420,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // 从网页返回时若还没建界面（推迟建的那次可能还没到），在这里补上。
+        // onCreate 后紧跟的第一次 onResume 不算：那时网页还没上来，建了就等于没推迟。
+        if (resumedOnce) composeUi() else resumedOnce = true
         val live = currentAccount()
         if (!clearingReminderAccount && live != account) {
             adoptAccount(live)
@@ -793,6 +823,7 @@ class MainActivity : ComponentActivity() {
     private fun openNoticeTarget(url: String?, owner: String): Boolean {
         val current = noticeSession(owner, noticeGeneration)
         return HomeworkWebActivity.openNoticeTarget(this, url) { !clearingReminderAccount && current() }
+            .also { if (it) handedOff = true }
     }
 
     private fun markNoticeRead(entry: InboxNotice) {

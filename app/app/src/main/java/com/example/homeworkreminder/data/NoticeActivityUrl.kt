@@ -29,11 +29,6 @@ internal fun isNoticeActivityRoute(url: HttpUrl): Boolean =
  * 第一条能直达的。预取一次能省掉整轮静态资源下载，但选错条目就白花流量，
  * 所以规则放在这里单测。
  */
-internal fun preloadTarget(notices: List<InboxNotice>, uid: String?): String? =
-    notices.firstOrNull { !it.isRead && it.notice.activityDetailUrl(uid) != null }
-        ?.notice?.activityDetailUrl(uid)
-        ?: notices.firstNotNullOfOrNull { it.notice.activityDetailUrl(uid) }
-
 /** 类型未知或缺参数时留给调用方回退，避免跳到错误的活动。 */
 internal fun Notice.activityDetailUrl(uid: String? = null): String? {
     val id = key.substringAfter("activity:", missingDelimiterValue = "")
