@@ -1,7 +1,7 @@
 # 交接文档 — 作业提醒（cy学习通）
 
 > 写给下一个对话的 Agent。读完这份就能接上，不需要翻历史。
-> 生成时间：2026-12-12 14:36 · 分支 `main` · 最新提交 `6a2e436` · 工作树干净
+> 生成时间：2026-12-12 18:50 · 分支 `main` · 最新提交 `f4d2a65` · 工作树干净
 
 ---
 
@@ -12,9 +12,9 @@
 | 仓库 | `E:\xuexitong`（**cwd 就是项目根**） |
 | 技术栈 | Android Kotlin + Jetpack Compose，Gradle 工程在 `app/`，源码 `app/app/src/` |
 | 包名 | `com.example.homeworkreminder`（debug 变体加后缀 `.demo`） |
-| 版本 | versionName `0.1.26` / versionCode `27`；minSdk 26 / target 35 / compile 36 |
+| 版本 | versionName `0.1.27` / versionCode `28`；minSdk 26 / target 35 / compile 36 |
 | 关键依赖 | Glance 1.1.1（桌面小组件）、WorkManager、OkHttp、kotlinx-coroutines |
-| 测试 | **415 项，0 失败**（只增不减） |
+| 测试 | **409 项，0 失败**（只增不减；撤预取时删了 6 条，回到基线） |
 | 远程 | `https://github.com/guyuehongting/xuexitong.git`，分支 `main` |
 
 ### 硬约束（违反会返工）
@@ -38,7 +38,47 @@ MSYS_NO_PATHCONV=1 E:/android-sdk/platform-tools/adb.exe devices
 
 ## 2. 已完成的工作（由新到旧）
 
-### 本轮 `6a2e436` — 审核后修掉预热 WebView 的三个真实失效场景
+### 本轮 `f4d2a65` — 点通知冷启动快 0.67 秒，撤掉会打扰学习通的活动页预取
+
+#### 一、冷启动那 4.5 秒拆开看
+
+Samsung Android 10、冷进程、同一台机、连跑 3 次几乎一致：
+
+| 段 | 耗时 | 能不能动 |
+|---|---|---|
+| `START u0` → `ACT_START`（进程启动 + ART 类加载） | **1.42s** | 不做 baseline profile 动不了 |
+| `ACT_START` → `ACT_PREFS`（SharedPreferences + ReminderRuntime） | 0.23s | 能，但只值 0.2s |
+| `ACT_PREFS` → `FIRST_FRAME`（Compose 首帧） | **1.12s** | 这条路上是纯浪费，已省 |
+| `SESSION` → `BROWSER_CREATED`（WebView 构造） | 0.33s | 不动 |
+| `BROWSER_CREATED` → `PAGE_COMMIT`（页面加载） | 1.3s | 已预热的活剩下这一段 |
+
+关键发现：首帧那 1.12 秒与网页在**同一个主线程**上，网页的 `onCreate` 要排在它后面——
+实测 `FIRST_FRAME` 之后 27ms 才 `SESSION`。而这一屏用户根本看不到。
+
+做法：`onCreate` 里发现本次已经把用户交给网页（`openNoticeTarget` 返回 true → `handedOff`），
+就不建界面，等 `HANDOFF_COMPOSE_DELAY_MS = 2400ms`（网页自己上屏之后）再补建；
+`onResume` 里用 `resumedOnce` 标记兜底，没等够 2.4s 就返回也能立刻看到界面。
+
+- 点通知到页面上屏：**4.47s → 3.80s**（3 次中位）
+- 2.4s 比 1.2s 好：1.2s 会落在页面加载窗口里，只省 0.35s；2.4s 避开整段，省 0.67s
+- 普通启动、应用内点通知：不变；网页返回（等够 / 没等够）都正常
+
+新增三个打点：`ACT_START` / `ACT_PREFS` / `FIRST_FRAME`，以后查启动耗时不用再临时加。
+
+#### 二、撤掉活动页预取（审核第 4 条）
+
+上一轮它值 180ms，但要给学习通发一次真实 GET，没法证明不会被记成已查看。
+撤掉后点开活动页中位 **1.28s**（有预取时 1.18s，无预热无预取的基线 1.64s），代价约 0.1s。
+`preloadTarget` 与它的 6 条单测一并删除（415 → 409，回到预取前的基线）。
+
+#### 三、进度条终于截到了（§4 第 13 条）
+
+`screencap` 慢是因为加载态太短。改用 CDP 把网速压到 15KB/s、延迟 1.5s 再 reload，
+加载态拖到几秒，就能拍到。脚本 `.tmp/team/throttle.ps1`。
+证据：进度条在内容区顶部（y≈72–77，状态栏下方），蓝色已完成段 + 浅蓝轨道，
+截图 `.tmp/team/loading-throttled-2.png`，裁图 `.tmp/team/bar-strip.png`。
+
+### `6a2e436` — 审核后修掉预热 WebView 的三个真实失效场景
 
 让 `workbuddy/kimi-k3.1-pro` 子会话审了 `5b0952e`（delegation `6349bcff-4ec5-4562-92c1-6e5c35a8c608`），它查出三条代码可确认的问题，逐条核实后都成立：
 
@@ -226,11 +266,13 @@ MSYS_NO_PATHCONV=1 E:/android-sdk/platform-tools/adb.exe devices
 
 ### 本轮遗留
 
-10. **预取依赖「第一条未读」这条假设**：如果用户总是点列表里靠后的条目，预取那一次就白花。目前没有统计手段验证命中率。
-11. **预取会给学习通多发一次 GET**：限白名单内的活动页，但 45 型（课程通知）也会被预取。审核明确提过这条：学习通会不会因此记「已查看」无法从代码证明，也没实测手段。保留现状，如果日后发现侧有状态变化，把 `preloadTarget` 收窄到签到 2/74，或直接注掉 `MainActivity` 里那个 `LaunchedEffect`。
-12. **进一步提速的未做选项**：把 WebView 常驻 `MainActivity`（不跳 Activity）能再省掉剩余 448ms 白屏，但要重做返回键、生命周期与提交探针，风险大于收益。
-13. **进度条没截到图**：`screencap` 太慢（>500ms），截到的都是已经上屏的帧。只能从 `PAGE_COMMIT` 事件确认它会收起来。
-14. **冷进程点通知仍有 ~1 秒是进程启动**：实测 `START u0` → `SESSION` 就占 1.0s（Application 初始化 + Compose 首帧），预热帮不上这段——那时还没有机会预热。想再省得减少 Application 启动开销，不是 WebView 的事。
+10. ~~预取依赖「第一条未读」这条假设~~ —— 预取已撤（`f4d2a65`），这条不存在了。
+11. ~~预取会给学习通多发一次 GET~~ —— 已撤（`f4d2a65`），代价约 0.1s。
+12. **进一步提速的未做选项**：把 WebView 常驻 `MainActivity`（不跳 Activity）能再省掉剩余白屏，但要重做返回键、生命周期与提交探针，风险大于收益。
+13. ~~进度条没截到图~~ —— 已用 CDP 限速拍到（`f4d2a65`），见本轮小节。
+14. **进程启动那 1.42s 没法从应用层动**：`START u0` → `ACT_START` 全程在 ART 类加载里，没写任何应用代码。唯一正规手段是 baseline profile（需 `androidx.profileinstaller` + 真机跑 macrobenchmark 生成），离线环境做不了，也没手工写规则的把握。
+15. **`HANDOFF_COMPOSE_DELAY_MS = 2400` 是个跟设备速度挂钩的经验值**：在更快的机器上网页 1 秒就上屏，这个延迟偏长（不影响正确性，只影响界面补建的时机）；更慢的机器上可能又偏短。真要自适应得让 `HomeworkWebActivity` 回传「已上屏」，目前没做。
+16. **`ACT_START`→`ACT_PREFS` 那 0.23s 没动**：里面是 `PeriodTimesStore.load` + `Prefs.get`（首次 SharedPreferences 磁盘读）+ `ReminderRuntime.get` + 5 次 prefs 读，全在 `onCreate` 主线程。省下来最多 0.2s，但拆开有遗漏初始化状态的风险，没做。
 
 ### 上轮遗留
 
@@ -277,6 +319,9 @@ MSYS_NO_PATHCONV=1 E:/android-sdk/platform-tools/adb.exe devices
 | `backgroundRestricted` 与 `batteryOptimizationIgnored` 分开 | App Standby 和 Doze 白名单是两套机制 |
 | 通知按课程分组用 `course:$courseId:$classId` | — |
 | 磨砂只靠叠层逼近 | 对比度修复只改字色不动底色，不得提高底色不透明度 |
+| 不做活动页预取 | 值 0.1s，但会给学习通发一次无法证明无害的 GET（`f4d2a65`） |
+| 点通知直进网页时不建首页界面 | 首页首帧 1.1s 且与网页同主线程，会把网页启动一起堵住；延迟 2.4s 补建，返回时由 `onResume` 兜底 |
+| 预热 WebView 只在 RESUMED 时建 | 否则会和正在加载的可见页面抢主线程 |
 
 ---
 
@@ -294,7 +339,17 @@ MSYS_NO_PATHCONV=1 E:/android-sdk/platform-tools/adb.exe devices
 `run-as <pkg> rm -rf "cache/WebView/Default/HTTP Cache"`（app 停止状态下）。不删的话第二轮开始全是缓存命中，看不出预热有没有用。
 
 **`screencap` 在这台机器上要 500ms 以上。**
-想截「加载中」的帧截不到，拍下来都已经上屏了。要用 `PAGE_COMMIT` 这类事件日志判定，不要指望截图。
+想截「加载中」的帧截不到，拍下来都已经上屏了。两个办法：
+1. 用 `PAGE_COMMIT` 这类事件日志判定；
+2. 想看加载态长什么样，就用 CDP 把网速压慢（`Network.emulateNetworkConditions`，本轮用 15KB/s + 1.5s 延迟），
+   加载态被拖到几秒，`screencap` 就来得及。脚本在 `.tmp/team/throttle.ps1`。
+   注意：限速是会话级的，脚本退出前要恢复（`latency=0, throughput=-1`），否则那个 WebView 会一直很慢。
+   另外 `adb exec-out screencap -p > x.png` 在 PowerShell 里会把二进制写坏（文件变成 `data`），
+   要 `adb shell screencap -p /sdcard/x.png` + `adb pull`。
+
+**量「点通知冷启动」跟量「应用内点通知」是两回事。**
+后者测的是 `START HomeworkWebActivity` → `PAGE_COMMIT`（约 1.2s）；前者还包含进程启动 1.42s
+和首页 `onCreate` 那一大块，总共 4.5s 量级。只报 1.2s 会让人以为点通知就等一秒。
 
 **`am start` 带 `FLAG_ACTIVITY_SINGLE_TOP` 打不到 `onNewIntent`，只要目标 Activity 不在栈顶。**
 验证通知点击链路时，`HomeworkWebActivity` 还压在 `MainActivity` 上面，`am start -f 0x20000000 -n .../MainActivity` 只会「把任务提到前台」，`onNewIntent` 根本不执行，看起来像「新代码没生效」。先 `input keyevent KEYCODE_BACK` 把网页关掉（或先 HOME），确认 `mResumedActivity` 真的是 `MainActivity` 再发 intent。
@@ -368,7 +423,7 @@ adb 路径 `E:/android-sdk/platform-tools/adb.exe`，路径含 `/` 需 `MSYS_NO_
    ```bash
    cd app && ./gradlew --offline testDebugUnitTest --no-build-cache
    ```
-   期望 **415 项 0 失败**。
+   期望 **409 项 0 失败**。
 4. 要写代码 → `continue_delegation(delegationId: "0f8d33c2-10b5-4004-8508-9ec397488a1f")`（或 `eaaf9635-...`），brief 写到 `.tmp/team/<新代号>-brief.md`。
    ⚠️ `gpt-6.2-sol` 不在主会话渠道（magpie 反代）的模型列表里，直接派会被拒。先建「待命」子会话 → 让用户换模型 → 再 `continue_delegation` 派活。
 5. 要接着 A~H 某条线 → 读对应 `.tmp/team/<代号>-brief.md` 重建子会话。
@@ -380,5 +435,5 @@ adb 路径 `E:/android-sdk/platform-tools/adb.exe`，路径含 `/` 需 `MSYS_NO_
 2. **给同步提速做同机对照** —— 临时把并发数改成 1 跑一次，拿到真实基线，替代现在的推算。
 3. ~~`POST_NOTIFICATIONS` 首次进入提示~~ —— 已做（`fd10349`）；剩下的只是 Android 13+ 真机看一次授权框，Xiaomi 在线时顺手验。
 
-> 本轮已完成：打开活动页提速（`5b0952e`）+ 审核后修掉三个失效场景（`6a2e436`）。
+> 本轮已完成：网页提速（`5b0952e`）→ 审核后修三个失效场景（`6a2e436`）→ 冷启动快 0.67s 并撤预取（`f4d2a65`）。
 > 下一步可选：等 Xiaomi 上线验 Android 13+ 授权框；或者从 §4 里挑。
