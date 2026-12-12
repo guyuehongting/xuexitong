@@ -47,7 +47,8 @@ internal data class HomeworkCache(
                 Entry(
                     task.title, task.courseName.ifBlank { "课程 ${task.courseId}" }, task.deadline, task.deadlineText,
                     reminderId = reminderKey(account, task.key),
-                    courseId = ids?.courseId, classId = ids?.classId, workId = ids?.workId,
+                    // 即使没有已验证的详情链接，也要知道冷启动补链该查哪门课。
+                    courseId = task.courseId.takeIf(String::isNotBlank), classId = ids?.classId, workId = ids?.workId,
                     status = task.status,
                     remainingMillis = task.remainingMillis,
                 )

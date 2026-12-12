@@ -2,6 +2,7 @@ package com.example.homeworkreminder.net
 
 import android.webkit.CookieManager
 import com.example.homeworkreminder.data.Course
+import com.example.homeworkreminder.data.HomeworkCache
 import com.example.homeworkreminder.data.HomeworkTask
 import com.example.homeworkreminder.data.Notice
 import com.example.homeworkreminder.data.TaskStatus
@@ -12,6 +13,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
@@ -70,6 +73,7 @@ internal class ChaoxingApi(
     private val loadNoticePage: suspend (HttpUrl) -> String = load,
 ) {
     private var fid: String? = null
+    private val fidLock = Mutex()
     internal var listStructure: SyncDiagnostic.ListStructure? = null
         private set
     companion object {
@@ -107,8 +111,11 @@ internal class ChaoxingApi(
     internal suspend fun fetchNoticeCourses(): List<Course> = fetchCourses(loadNoticePage)
 
     internal suspend fun fetchCourseActivities(course: Course): List<Notice> {
-        val institution = fid ?: (interactionFid.find(loadNoticePage(INTERACTION_URL))?.groupValues?.get(1)
-            ?: throw UnrecognizedPage()).also { fid = it }
+        // 并发读取活动时共享一次机构编号查询，避免每门课各发一个前置请求。
+        val institution = fidLock.withLock {
+            fid ?: (interactionFid.find(loadNoticePage(INTERACTION_URL))?.groupValues?.get(1)
+                ?: throw UnrecognizedPage()).also { fid = it }
+        }
         val url = ACTIVITY_LIST_URL.newBuilder()
             .addQueryParameter("DB_STRATEGY", "COURSEID")
             .addQueryParameter("STRATEGY_PARA", "courseId")
@@ -139,8 +146,30 @@ internal class ChaoxingApi(
         return builder.build()
     }
 
-    internal suspend fun fetchWorkList(course: Course): List<HomeworkTask> =
-        fetchTaskPages(course, HomeworkTask::key, { a, b -> a.status != b.status }) { url -> loadWorkList(url, course) }
+    internal suspend fun fetchWorkList(course: Course): List<HomeworkTask> = fetchWorkList(course) { listStructure = it }
+
+    private suspend fun fetchWorkList(course: Course, structure: (SyncDiagnostic.ListStructure?) -> Unit): List<HomeworkTask> =
+        fetchTaskPages(course, HomeworkTask::key, { a, b -> a.status != b.status }) { url -> loadWorkList(url, course, structure) }
+
+    internal suspend fun recoverHomeworkDetail(account: String, entry: HomeworkCache.Entry): HomeworkTask? {
+        val id = entry.reminderId ?: return null
+        val courseId = entry.courseId ?: return null
+        return try {
+            // 缺班级 ID 的旧记录也只查同一课程，稳定作业 ID 会区分平行班。
+            val courses = fetchCourses().filter { it.courseId == courseId && (entry.classId == null || it.classId == entry.classId) }
+            courses.firstNotNullOfOrNull { course ->
+                fetchWorkList(course).firstOrNull { task ->
+                    HomeworkCache.reminderKey(account, task.key) == id && task.mobileDetailUrl != null
+                }
+            }
+        } catch (failure: HomeworkSessionChanged) {
+            throw failure
+        } catch (_: IOException) {
+            coroutineContext.ensureActive()
+            // 单课结果只用于补链接，接口错误由已有全量同步处理。
+            null
+        }
+    }
 
     /**
      * 考试列表。真实入口是 /exam-ans/exam/phone/task-list（/mooc-ans/... 会 302 过来，
@@ -190,12 +219,14 @@ internal class ChaoxingApi(
         return tasks.values.toList()
     }
 
-    private suspend fun loadWorkList(url: HttpUrl, course: Course): HtmlParsers.TaskListPage<HomeworkTask> {
-        listStructure = null
+    private suspend fun loadWorkList(
+        url: HttpUrl, course: Course, structure: (SyncDiagnostic.ListStructure?) -> Unit,
+    ): HtmlParsers.TaskListPage<HomeworkTask> {
+        structure(null)
         val html = load(url)
         return withContext(Dispatchers.Default) {
             HtmlParsers.parseTaskListPage(html, course.courseId, course.classId, course.name, url.toString()) {
-                listStructure = it
+                structure(it)
             }
         }
     }
@@ -205,13 +236,40 @@ internal class ChaoxingApi(
     suspend fun fetch(onProgress: (Progress) -> Unit): Snapshot {
         coroutineContext.ensureActive()
         onProgress(Progress(null))
+        // 并发读取时结构快照由失败的那门课覆盖，开头先清掉上一次的值，
+        // 否则本次报错会带上一次同步的 goTask 统计，看起来像本次结果。
+        listStructure = null
         val courses = fetchCourses()
         val tasks = linkedMapOf<String, HomeworkTask>()
-        for ((index, course) in courses.withIndex()) {
+        suspend fun readCourse(index: Int): List<HomeworkTask> {
             coroutineContext.ensureActive()
             onProgress(Progress(SyncDiagnostic.Stage.WORK_LIST, index + 1, courses.size))
-            val rows = readPart(SyncDiagnostic.Stage.WORK_LIST, index, courses.size) { fetchWorkList(course) }
+            var structure: SyncDiagnostic.ListStructure? = null
+            return try {
+                readPart(SyncDiagnostic.Stage.WORK_LIST, index, courses.size) { fetchWorkList(courses[index]) { structure = it } }
+            } catch (failure: PartialSync) {
+                listStructure = structure
+                throw failure
+            }
+        }
+        fun merge(rows: List<HomeworkTask>) {
             rows.filter { it.isTodo || it.status == TaskStatus.EXPIRED.name }.forEach { tasks.putIfAbsent(it.key, it) }
+        }
+        var index = 0
+        var serial = false
+        while (index < courses.size) {
+            // 429 会取消同轮请求并等待它退出，避免串行重试时还有并发分页。
+            val end = minOf(index + 2, courses.size)
+            val rows = if (serial) listOf(readCourse(index)) else try {
+                coroutineScope { (index until end).map { current -> async { readCourse(current) } }.awaitAll() }
+            } catch (failure: PartialSync) {
+                if (failure.diagnostic.reason != SyncDiagnostic.Reason.HttpStatus(429)) throw failure
+                serial = true
+                continue
+            }
+            // 按原课程顺序合并，保留 putIfAbsent 的首条优先语义。
+            rows.forEach(::merge)
+            index += rows.size
         }
         val needsDetails = tasks.values.filter { it.isTodo }
         val details = if (needsDetails.isEmpty()) emptyList() else {
@@ -237,7 +295,7 @@ internal class ChaoxingApi(
     private suspend fun fetchDetails(tasks: List<HomeworkTask>): List<HomeworkTask?> = coroutineScope {
         val next = AtomicInteger()
         val details = arrayOfNulls<HomeworkTask>(tasks.size)
-        // 课程列表和分页保持串行。详情独立，每个工作协程读完一项才领取下一项。
+        // 详情独立限并发，每个工作协程读完一项才领取下一项。
         List(minOf(2, tasks.size)) {
             async {
                 while (true) {

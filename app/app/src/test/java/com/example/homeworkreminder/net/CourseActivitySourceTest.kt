@@ -2,12 +2,27 @@ package com.example.homeworkreminder.net
 
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 
 class CourseActivitySourceTest {
+    @Test fun failedCourseDoesNotDiscardSuccessfulActivities() = runBlocking {
+        val api = ChaoxingApi(load = { url ->
+            when {
+                url == COURSE_LIST_URL -> """<li courseid="1" clazzid="10"></li><li courseid="2" clazzid="20"></li>"""
+                url == INTERACTION_URL -> "fid=1"
+                url.queryParameter("courseId") == "1" -> throw IOException("课程不可用")
+                else -> """{"result":1,"data":{"activeList":[{"id":2,"startTime":1000,"nameOne":"签到"}]}}"""
+            }
+        }, nowMillis = { 1000L })
+        val result = CourseActivitySource.fetchWithCompleteness(api)
+        assertFalse(result.complete)
+        assertEquals(listOf("activity:2"), result.items.map { it.key })
+    }
+
     private val now = 1794133858000L
 
     @Test fun reusesFidAndSkipsOneFailedCourse() = runBlocking {

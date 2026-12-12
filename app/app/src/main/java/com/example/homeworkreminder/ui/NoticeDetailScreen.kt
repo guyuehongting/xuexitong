@@ -21,7 +21,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,7 +39,6 @@ import com.example.homeworkreminder.data.NoticeState
 internal fun NoticeDetailScreen(
     detail: NoticeDetail,
     onBack: () -> Unit,
-    onOpenCourse: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     BackHandler(onBack = onBack)
@@ -70,15 +68,6 @@ internal fun NoticeDetailScreen(
                 DetailRow("当前状态", detail.stateLabel)
                 detail.windowLabel?.let { DetailRow("说明", it) }
                 DetailRow("来源", detail.sourceName)
-            }
-            if (onOpenCourse != null) {
-                Spacer(Modifier.height(20.dp))
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onOpenCourse) {
-                        Text("去学习通查看该课程")
-                    }
-                }
             }
             Spacer(Modifier.height(24.dp))
         }

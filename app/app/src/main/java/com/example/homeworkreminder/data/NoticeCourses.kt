@@ -101,3 +101,7 @@ internal fun relativeDayLabel(millis: Long, nowMillis: Long): String? {
         else -> "${day.year}年${day.monthValue}月${day.dayOfMonth}日"
     }
 }
+
+// 演示数据和未登录状态没有可用的学习通会话，只有本地详情可读。
+internal fun shouldOpenNoticeCourse(courseUrl: String?, signedIn: Boolean, demo: Boolean): Boolean =
+    courseUrl != null && signedIn && !demo

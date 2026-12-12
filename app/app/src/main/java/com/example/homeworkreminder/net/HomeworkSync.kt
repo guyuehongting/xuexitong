@@ -193,6 +193,10 @@ internal class HomeworkDetails private constructor(
     fun targetsFor(displayed: HomeworkCache?): Map<String, String> =
         if (displayed === cache) targets else emptyMap()
 
+    // 单课补链只叠加到当前列表对应的内存缓存，其他作业的链接仍然有效。
+    fun withRecoveredTarget(displayed: HomeworkCache, id: String, target: String): HomeworkDetails =
+        HomeworkDetails(displayed, targetsFor(displayed) + (id to target), if (displayed === cache) answers - id else emptyMap())
+
     companion object {
         fun from(
             account: String, cache: HomeworkCache, snapshot: ChaoxingApi.Snapshot? = null,

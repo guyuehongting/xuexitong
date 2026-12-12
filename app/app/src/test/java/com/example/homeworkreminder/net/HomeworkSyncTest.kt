@@ -50,6 +50,55 @@ class HomeworkSyncTest {
 
     private fun continuation(vararg rows: String) = """<html><body><ul class="nav">${rows.joinToString("")}</ul></body></html>"""
 
+    @Test
+    fun detailRecoveryReadsOnlyTargetCourseAndReturnsNullForMissingTask() = runBlocking {
+        val requested = mutableListOf<String?>()
+        val api = fixtureApi(now) { url ->
+            if (url == COURSE_LIST_URL) courses + """<li courseid="21" clazzid="11"></li>"""
+            else {
+                assertEquals(WORK_LIST_URL.encodedPath, url.encodedPath)
+                requested += url.queryParameter("courseId")
+                page(row(1, "未交").replace("</div>",
+                    """<a href="/work/phone/task-work?courseId=20&amp;classId=10&amp;taskrefId=1">详情</a></div>"""))
+            }
+        }
+        val cached = HomeworkCache.from("owner", ChaoxingApi.Snapshot(2,
+            listOf(HomeworkTask("WORK|20|10|1", "20", "课程", "作业")))).tasks.single()
+        assertNull(cached.workId)
+        assertTrue(api.recoverHomeworkDetail("owner", cached)?.mobileDetailUrl?.contains("taskrefId=1") == true)
+        assertNull(api.recoverHomeworkDetail("owner", cached.copy(reminderId = "missing")))
+        assertEquals(listOf("20", "20"), requested)
+    }
+
+    @Test
+    fun rateLimitedWorkListFallsBackToSerialForRemainingCourses() = runBlocking {
+        val firstPair = CompletableDeferred<Unit>()
+        val requests = mutableListOf<String>()
+        val api = fixtureApi(now) { url ->
+            if (url == COURSE_LIST_URL) (20..23).joinToString("") { """<li courseid="$it" clazzid="10"></li>""" }
+            else {
+                val courseId = url.queryParameter("courseId")!!
+                requests += courseId
+                when {
+                    requests.size == 1 -> {
+                        firstPair.await()
+                        throw HttpStatusFailure(429)
+                    }
+                    requests.size == 2 -> {
+                        firstPair.complete(Unit)
+                        awaitCancellation()
+                    }
+                    else -> page(row(1, "已过期"))
+                }
+            }
+        }
+        val progress = mutableListOf<Int>()
+        val result = withTimeout(5_000) { api.fetch { if (it.stage == SyncDiagnostic.Stage.WORK_LIST) progress += it.index } }
+        assertEquals(listOf("20", "21", "20", "21", "22", "23"), requests)
+        assertEquals(listOf(1, 2, 1, 2, 3, 4), progress)
+        assertEquals(4, result.tasks.size)
+    }
+
     private val course = Course("20", "10", "合成课程")
 
     @Test
@@ -567,7 +616,7 @@ class HomeworkSyncTest {
         val entry = (root.getValue("tasks") as kotlinx.serialization.json.JsonArray).single() as kotlinx.serialization.json.JsonObject
         // 缓存字段白名单：只允许最小标识集，不得出现页面 URL、query 或正文。
         assertEquals(
-            setOf("title", "courseName", "deadline", "deadlineText", "reminderId", "status", "remainingMillis"),
+            setOf("title", "courseName", "deadline", "deadlineText", "reminderId", "courseId", "status", "remainingMillis"),
             entry.keys
         )
         assertTrue(requireNotNull(expect?.reminderId).matches(Regex("[a-f0-9]{64}")))

@@ -53,6 +53,9 @@ import com.example.homeworkreminder.data.HomeworkCache
 import com.example.homeworkreminder.data.InboxNotice
 import com.example.homeworkreminder.data.courseActivitiesUrl
 import com.example.homeworkreminder.data.noticeDetail
+import com.example.homeworkreminder.data.shouldOpenNoticeCourse
+import com.example.homeworkreminder.net.HomeworkSessionChanged
+import com.example.homeworkreminder.ui.HomeworkPage
 import com.example.homeworkreminder.data.TestMode
 import com.example.homeworkreminder.data.demoInbox
 import com.example.homeworkreminder.data.demoInboxWithReadKeys
@@ -300,7 +303,6 @@ class MainActivity : ComponentActivity() {
                                     NoticeDetailScreen(
                                         detail,
                                         onBack = { inboxDetail = null },
-                                        onOpenCourse = detail.courseUrl?.let { { openNoticeCourse(current) } },
                                         modifier = modifier,
                                     )
                                 } else NoticeInboxScreen(
@@ -487,7 +489,68 @@ class MainActivity : ComponentActivity() {
                 // 点下去就把详情页立起来：顶部栏和加载提示立刻可见，不用对着列表页等。
                 DetailWait.begin(id)
                 HomeworkWebActivity.openWaitingDetail(this, id)
-                if (!syncing) syncHomework()
+                if (!syncing) recoverHomeworkDetail(id, activeAccount)
+            }
+        }
+    }
+
+    private fun recoverHomeworkDetail(id: String, owner: String) {
+        val cache = snapshot?.takeIf { it.matches(owner) }
+        val entry = cache?.tasks?.firstOrNull { it.reminderId == id }
+        if (cache == null || entry == null || entry.courseId.isNullOrBlank()) {
+            syncHomework()
+            return
+        }
+        // 单课补链期间复用同步互斥状态，避免全量结果和内存补链相互覆盖。
+        syncing = true
+        syncJob = lifecycleScope.launch {
+            val stillCurrent = { account == owner && currentAccount() == owner && !clearingReminderAccount }
+            // 补链没拿到链接时要退回全量同步，而 syncHomework() 自己会检查 syncing。
+            // 互斥必须在回退之前放开，否则全量同步被自己挡回去，详情页只能一直转圈。
+            var delivered = false
+            var fallback = false
+            var aborted = false
+            try {
+                val target = try {
+                    val api = ChaoxingApi.forAndroid(WebSettings.getDefaultUserAgent(this@MainActivity), stillCurrent = stillCurrent)
+                    HomeworkPage.mobileDetail(api.recoverHomeworkDetail(owner, entry)?.mobileDetailUrl)
+                } catch (_: HomeworkSessionChanged) {
+                    null
+                }
+                if (detailRequest != id || detailRequestAccount != owner) {
+                    // 用户已经离开这个详情页，补链结果作废，不要让它影响下一次打开。
+                    aborted = true
+                } else if (!stillCurrent() || snapshot !== cache) {
+                    failPendingDetail("登录状态或作业列表已变更，请重新打开详情。")
+                    aborted = true
+                } else if (DetailWait.isWaiting(id)) {
+                    if (target == null) {
+                        fallback = true
+                    } else {
+                        // 链接属于当前列表，只更新内存，不保存单课快照或触发新作业通知。
+                        details = (details ?: HomeworkDetails.from(owner, cache)).withRecoveredTarget(cache, id, target)
+                        DetailWait.deliver(id, target, details?.answerFor(cache, id), detailGuard(id, target, owner))
+                        delivered = true
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                if (detailRequest == id && detailRequestAccount == owner) {
+                    failPendingDetail("已取消同步，未打开详情。")
+                    detailRequest = null
+                    detailRequestAccount = null
+                }
+                throw cancelled
+            } finally {
+                syncing = false
+            }
+            // 只有「确实要回退且等待页还在」时才把请求留给全量同步接管；其余情况一律收尾。
+            val canFallback = fallback && detailRequest == id && detailRequestAccount == owner &&
+                stillCurrent() && DetailWait.isWaiting(id)
+            if (canFallback) {
+                syncHomework()
+            } else {
+                detailRequest = null
+                detailRequestAccount = null
             }
         }
     }
@@ -639,12 +702,16 @@ class MainActivity : ComponentActivity() {
 
     private fun openNotice(entry: InboxNotice) {
         if (clearingReminderAccount) return
-        // 先记下详情再从列表里进，读完返回还能回到原位置。
-        inboxDetail = entry
+        val owner = account
+        val canOpenCourse = shouldOpenNoticeCourse(
+            entry.notice.courseActivitiesUrl(), signedIn && owner != null && currentAccount() == owner,
+            demo = owner == null && TestMode.demoMode,
+        )
         if (!entry.isRead) markNoticeRead(entry)
+        // 直接打开网页时让收件箱列表留在原位，缺链接的条目仍可读本地详情。
+        if (canOpenCourse) openNoticeCourse(entry) else inboxDetail = entry
     }
 
-    /** 详情页底部的「去学习通」出口；只有拿到可用课程页时才显示。 */
     private fun openNoticeCourse(entry: InboxNotice) {
         if (clearingReminderAccount) return
         val owner = account ?: return

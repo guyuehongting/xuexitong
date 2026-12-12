@@ -1,6 +1,11 @@
 package com.example.homeworkreminder.net
 
 import com.example.homeworkreminder.data.Notice
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.ensureActive
 import java.io.IOException
 import kotlin.coroutines.coroutineContext
@@ -14,23 +19,29 @@ internal object CourseActivitySource : NoticeSource {
 
     override suspend fun fetchWithCompleteness(api: ChaoxingApi): NoticeFetch {
         val courses = api.fetchNoticeCourses()
-        val notices = mutableListOf<Notice>()
-        var successfulCourses = 0
-        var lastFailure: IOException? = null
-        for (course in courses) {
-            coroutineContext.ensureActive()
-            try {
-                notices += api.fetchCourseActivities(course)
-                successfulCourses++
-            } catch (failure: HomeworkSessionChanged) {
-                throw failure
-            } catch (failure: IOException) {
-                coroutineContext.ensureActive()
-                lastFailure = failure
-            }
+        // 活动接口与考试接口采用同一并发上限，避免一次同步压满服务端。
+        val gate = Semaphore(4)
+        val results = coroutineScope {
+            courses.map { course ->
+                async {
+                    gate.withPermit {
+                        coroutineContext.ensureActive()
+                        try {
+                            Result.success(api.fetchCourseActivities(course))
+                        } catch (failure: HomeworkSessionChanged) {
+                            throw failure
+                        } catch (failure: IOException) {
+                            coroutineContext.ensureActive()
+                            Result.failure(failure)
+                        }
+                    }
+                }
+            }.awaitAll()
         }
-        // 全部失败时保留原快照，避免把接口错误当成没有活动。
-        if (successfulCourses == 0) lastFailure?.let { throw it }
+        val successfulCourses = results.count { it.isSuccess }
+        // 按课程列表顺序取最后一次失败，全部失败时让调用方保留旧快照。
+        if (successfulCourses == 0) results.lastOrNull()?.getOrThrow()
+        val notices = results.flatMap { it.getOrNull().orEmpty() }
         // 每一门课各自只保留前 40 条，拼起来仍是「课程顺序优先」。
         // 收件箱看起来像按时间排，这里也按活动是否结束、发生时间排，让新的在前。
         return NoticeFetch(
