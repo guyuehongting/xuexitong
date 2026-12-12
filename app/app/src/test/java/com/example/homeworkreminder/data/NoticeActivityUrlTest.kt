@@ -83,4 +83,43 @@ class NoticeActivityUrlTest {
         assertNull(notice(80).copy(classId = null).activityDetailUrl())
         assertNull(notice(80).copy(courseId = "").activityDetailUrl())
     }
+
+    private fun inbox(key: String, type: Int?, read: Boolean) = InboxNotice(
+        "activity", "课程通知",
+        notice(type).copy(key = key, title = key), isRead = read,
+    )
+
+    private fun signUrl(id: String) =
+        "https://mobilewx.chaoxing.com/widget/weixin/sign/stuSignController/preSign?activeId=$id&puid=u1"
+
+    @Test fun preloadPrefersFirstUnread() {
+        val notices = listOf(
+            inbox("activity:1", 2, read = true),
+            inbox("activity:2", 2, read = false),
+            inbox("activity:3", 2, read = false),
+        )
+        assertEquals(signUrl("2"), preloadTarget(notices, "u1"))
+    }
+
+    @Test fun preloadFallsBackToFirstReachableWhenAllRead() {
+        val notices = listOf(
+            inbox("activity:1", 2, read = true),
+            inbox("activity:2", 2, read = true),
+        )
+        assertEquals(signUrl("1"), preloadTarget(notices, "u1"))
+    }
+
+    @Test fun preloadSkipsUnreadWithoutDetailPage() {
+        // 讨论/章节这类没有直达链接的未读通知不能占位，否则预取就白花了。
+        val notices = listOf(
+            inbox("activity:1", 5, read = false),
+            inbox("activity:2", 2, read = true),
+        )
+        assertEquals(signUrl("2"), preloadTarget(notices, "u1"))
+    }
+
+    @Test fun preloadGivesUpWhenNothingReachable() {
+        assertNull(preloadTarget(listOf(inbox("activity:1", 5, read = false)), "u1"))
+        assertNull(preloadTarget(emptyList(), "u1"))
+    }
 }

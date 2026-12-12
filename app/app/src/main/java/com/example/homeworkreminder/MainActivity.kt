@@ -57,6 +57,7 @@ import com.example.homeworkreminder.data.InboxNotice
 import com.example.homeworkreminder.data.activityDetailUrl
 import com.example.homeworkreminder.data.courseActivitiesUrl
 import com.example.homeworkreminder.data.noticeDetail
+import com.example.homeworkreminder.data.preloadTarget
 import com.example.homeworkreminder.data.canOpenNoticePage
 import com.example.homeworkreminder.net.HomeworkSessionChanged
 import com.example.homeworkreminder.ui.HomeworkPage
@@ -83,6 +84,7 @@ import com.example.homeworkreminder.net.HomeworkSync
 import com.example.homeworkreminder.net.NoticeSync
 import com.example.homeworkreminder.net.HomeworkDetails
 import com.example.homeworkreminder.ui.HomeworkWebActivity
+import com.example.homeworkreminder.ui.WebViewWarmUp
 import com.example.homeworkreminder.ui.NavDiag
 import com.example.homeworkreminder.net.currentAccount
 import com.example.homeworkreminder.net.nextPollDelayMillis
@@ -125,6 +127,9 @@ import java.io.IOException
 
 private var autoSyncedOnLaunch = false
 private var expiredLaunchAccount: String? = null
+
+// 留出一帧时间给启动界面，再付 Chromium 初始化这笔账。
+private const val WEB_VIEW_WARM_UP_DELAY_MS = 900L
 
 private class TabRequest(val tab: Int)
 
@@ -241,6 +246,19 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(Unit) {
                     withFrameNanos { }
                     autoSyncHomeworkOnLaunch()
+                }
+                // Chromium 首次初始化要占主线程约 0.3 秒，放在首帧之后再付，
+                // 否则用户会看到启动变慢；预热完成后点通知就不再白等。
+                LaunchedEffect(Unit) {
+                    withFrameNanos { }
+                    delay(WEB_VIEW_WARM_UP_DELAY_MS)
+                    if (WebViewWarmUp.begin()) WebViewWarmUp.warm(this@MainActivity)
+                }
+                // 收件箱里最可能被点的是第一条未读活动：先把它拉进缓存，
+                // 真点开时只剩渲染，省掉一轮静态资源下载。
+                LaunchedEffect(inboxOpen, inboxNotices) {
+                    if (!inboxOpen) return@LaunchedEffect
+                    WebViewWarmUp.preload(preloadTarget(inboxNotices, account))
                 }
                 InAppReminderHost()
                 NoticePolling()
@@ -412,6 +430,11 @@ class MainActivity : ComponentActivity() {
         inAppShown = false
         suppressInApp = false
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        WebViewWarmUp.release()
+        super.onDestroy()
     }
 
     @Composable

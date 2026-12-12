@@ -8,6 +8,7 @@ import android.net.Uri
 import android.webkit.ValueCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Context
+import android.app.Activity
 import android.content.Intent
 import android.util.Log
 import android.view.MotionEvent
@@ -93,6 +94,9 @@ class HomeworkWebActivity : ComponentActivity() {
             pendingDetail = detail
             try {
                 context.startActivity(Intent(context, HomeworkWebActivity::class.java).putExtra(EXTRA_DETAIL, true))
+                // 页面本身要等网络，再叠一层系统转场动画只是把「点了没反应」拉长。
+                // 直接出现，用户马上看到进度条，感知快很多。
+                (context as? Activity)?.overridePendingTransition(0, 0)
             } catch (error: RuntimeException) {
                 pendingDetail = null
                 throw error
@@ -110,6 +114,8 @@ class HomeworkWebActivity : ComponentActivity() {
     private var rendererGone by mutableStateOf(false)
     private var rendererFailures by mutableStateOf(0)
     private var loading by mutableStateOf(true)
+    // 首屏内容是否已经上屏；用来在真正出内容前给一点反馈。
+    private var contentVisible by mutableStateOf(false)
     private var failed by mutableStateOf(false)
     // 链接还没到时不渲染 WebView，但顶部栏照旧立着。
     private var detailReady by mutableStateOf(false)
@@ -181,6 +187,11 @@ class HomeworkWebActivity : ComponentActivity() {
                             Box(Modifier.weight(1f).fillMaxWidth()) {
                                 BrowserArea(Modifier.fillMaxSize())
                                 FloatingBack(::back, Modifier.align(Alignment.TopStart).padding(8.dp))
+                                // 网页首屏上屏前约 0.4 秒是空白；一条细进度条把「点了没反应」
+                                // 变成「正在打开」，位置和系统标题栏进度条一致。
+                                if (!contentVisible && !failed) LinearProgressIndicator(
+                                    Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter),
+                                )
                             }
                         } else {
                             Row(
@@ -421,6 +432,8 @@ class HomeworkWebActivity : ComponentActivity() {
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 if (browser !== view) return
+                // 每次主框架导航重新等首屏：否则返回上一页时进度条不会出现。
+                contentVisible = false
                 submitObserverToken = null
                 submitObserverUrl = null
                 if (BuildConfig.DEBUG) NavDiag.event("PAGE_START_TARGET_${HomeworkPage.diagnosticTarget(url)}")
@@ -435,9 +448,18 @@ class HomeworkWebActivity : ComponentActivity() {
                 }
             }
 
+            override fun onPageCommitVisible(view: WebView, url: String) {
+                if (browser !== view) return
+                // 首屏内容已上屏：这是用户真正「看到页面」的时刻，比 onPageFinished 早得多。
+                // 课程页只有悬浮返回键，不靠它就只能对着一片空白猜加载到哪了。
+                NavDiag.event("PAGE_COMMIT")
+                contentVisible = true
+            }
+
             override fun onPageFinished(view: WebView, url: String) {
                 if (browser !== view) return
                 NavDiag.event("PAGE_FINISH")
+                contentVisible = true
                 if (!failed) NavDiag.event("PAGE_ROUTE_${HomeworkPage.routeLabel(url)}")
                 // 调试包专用探针：包装而非改变站点行为，用固定前缀把「有没有调 window.open/
                 // 有没有触发 submit/有没有脚本报错」带回来，正文不进日志。
