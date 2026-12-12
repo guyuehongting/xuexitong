@@ -9,6 +9,21 @@ import java.time.Instant
 class CourseActivityJsonTest {
     private val now = Instant.parse("2026-12-09T12:00:00Z").toEpochMilli()
 
+    @Test fun recordedActivityShapePreservesTypeAndLeavesMissingTypeUnknown() {
+        // 快照需要保留原始活动类型，才能给这条签到定位到详情页。
+        val items = parseCourseActivities(
+            """{"result":1,"data":{"activeList":[
+            {"id":1000185206188,"nameOne":"二十四","startTime":1796967333000,"endTime":1796969133000,"activeType":2,"type":2},
+            {"id":123,"startTime":1796967333000,"type":43},
+            {"id":124,"startTime":1796967333000}
+            ]}}""".trimIndent(), "理论力学2025级", 1796980967643L,
+        )
+        val byKey = items.associateBy { it.key }
+        assertEquals(2, byKey.getValue("activity:1000185206188").activeType)
+        assertEquals(43, byKey.getValue("activity:123").activeType)
+        assertEquals(null, byKey.getValue("activity:124").activeType)
+    }
+
     @Test fun providedSampleKeepsAnnouncementAndMapsFields() {
         val items = parseCourseActivities(
             """{"result":1,"data":{"activeList":[

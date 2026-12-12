@@ -19,6 +19,7 @@ import androidx.work.await
 import com.example.homeworkreminder.MainActivity
 import com.example.homeworkreminder.data.HomeworkCache
 import com.example.homeworkreminder.data.InboxNotice
+import com.example.homeworkreminder.data.activityDetailUrl
 import com.example.homeworkreminder.data.courseActivitiesUrl
 import com.example.homeworkreminder.data.discoveredCourseGroups
 import com.example.homeworkreminder.data.discoveredNoticeTag
@@ -47,6 +48,7 @@ import java.io.IOException
 internal const val EXTRA_REMINDER_JOB = "reminder.job"
 internal const val EXTRA_OPEN_HOMEWORK = "reminder.open_homework"
 internal const val EXTRA_NOTICE_OWNER = "notice.owner"
+// 已有通知仍使用这个键，值可以是活动详情或课程列表。
 internal const val EXTRA_NOTICE_COURSE_URL = "notice.courseUrl"
 internal const val EXTRA_OFFSET = "reminder.offset"
 internal const val EXTRA_DEADLINE = "reminder.deadline"
@@ -274,12 +276,15 @@ internal class ReminderRuntime private constructor(private val context: Applicat
                 for ((group, activities) in discoveredCourseGroups(entries)) {
                     if (!stillCurrent()) break
                     val first = activities.first()
+                    // 通知归属使用哈希；详情页参数只接受与归属匹配的原始账号。
+                    val uid = currentAccount()?.takeIf { HomeworkCache.ownerKey(it) == owner } ?: break
+                    val target = first.notice.activityDetailUrl(uid) ?: first.notice.courseActivitiesUrl()
                     val open = Intent(context, MainActivity::class.java)
                         .setData(Uri.Builder().scheme("homeworkreminder").authority("notice")
                             .appendPath(owner).appendPath(group).build())
                         .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                         .putExtra(EXTRA_NOTICE_OWNER, owner)
-                        .putExtra(EXTRA_NOTICE_COURSE_URL, first.notice.courseActivitiesUrl())
+                        .putExtra(EXTRA_NOTICE_COURSE_URL, target)
                     val title = first.notice.course.ifBlank { first.sourceName }
                     val lines = activities.map { entry -> noticeNotificationLine(entry.notice) }
                     val notification = buildReminderNotification(context, ReminderChannel.GENERAL, tap(open), title,

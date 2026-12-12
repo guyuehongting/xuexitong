@@ -67,12 +67,12 @@ class HomeworkWebActivity : ComponentActivity() {
             launch(context, PendingDetail(target, HomeworkPage.verifiedPhoneAnswer(target, answer), stillCurrent, preferAnswer))
         }
 
-        internal fun openCourseActivities(context: Context, url: String, stillCurrent: () -> Boolean) {
-            // 共享 WebView 已允许学习通子域；单独校验课程入口，避免改变作业详情路由。
-            val target = url.toHttpUrlOrNull() ?: return
-            if (!stillCurrent() || !HomeworkPage.allowed(url) || target.host != "widget-course.chaoxing.com" ||
-                target.encodedPath != "/widget/weixin/stucourse/index") return
-            launch(context, PendingDetail(target.toString(), null, stillCurrent, preferAnswer = false, course = true))
+        internal fun openNoticeTarget(context: Context, url: String?, stillCurrent: () -> Boolean): Boolean {
+            val target = HomeworkPage.noticeTarget(url) ?: return false
+            if (!stillCurrent()) return false
+            // 通知页和课程列表共用返回、加载失败与重试逻辑。
+            launch(context, PendingDetail(target, null, stillCurrent, preferAnswer = false, course = true))
+            return true
         }
 
         /**

@@ -103,5 +103,6 @@ internal fun relativeDayLabel(millis: Long, nowMillis: Long): String? {
 }
 
 // 演示数据和未登录状态没有可用的学习通会话，只有本地详情可读。
-internal fun shouldOpenNoticeCourse(courseUrl: String?, signedIn: Boolean, demo: Boolean): Boolean =
-    courseUrl != null && signedIn && !demo
+// 目标既可能是活动详情也可能是课程列表，所以名字不再绑定「课程」。
+internal fun canOpenNoticePage(targetUrl: String?, signedIn: Boolean, demo: Boolean): Boolean =
+    targetUrl != null && signedIn && !demo

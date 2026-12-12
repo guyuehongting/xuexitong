@@ -1,6 +1,7 @@
 package com.example.homeworkreminder.ui
 
 import java.net.URI
+import com.example.homeworkreminder.data.isNoticeActivityRoute
 import com.example.homeworkreminder.net.MOOC_HOSTS
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -19,6 +20,15 @@ internal object HomeworkPage {
             listOf("xuexitong.com", "chaoxing.com").none { host == it || host.endsWith(".$it") } -> "HOST"
             else -> null
         }
+    }
+
+    fun noticeTarget(url: String?): String? {
+        if (url == null || !allowed(url)) return null
+        val target = url.toHttpUrlOrNull() ?: return null
+        // 通知携带的是外部入口参数，只接受已知的课程和活动页面。
+        val courseList = target.host == "widget-course.chaoxing.com" &&
+            target.encodedPath == "/widget/weixin/stucourse/index"
+        return target.toString().takeIf { courseList || isNoticeActivityRoute(target) }
     }
 
     /** 官方作业详情/提交页：列表行给出的入口页，以及手机端答题页。 */

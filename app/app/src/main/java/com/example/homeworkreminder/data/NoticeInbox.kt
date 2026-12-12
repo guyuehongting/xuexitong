@@ -23,6 +23,8 @@ internal data class Notice(
     val cpi: String? = null,
     /** 考试而不是课程活动。收件箱按课程分组后，考试要排在该课程最上面。 */
     val isExam: Boolean = false,
+    /** 活动类型决定详情页入口；旧快照缺少该字段时仍可恢复。 */
+    val activeType: Int? = null,
 )
 
 @Serializable

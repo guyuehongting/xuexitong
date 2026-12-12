@@ -4,6 +4,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HomeworkPageTest {
+    @Test fun noticeTargetRequiresAnAllowedSchemeHostAndPath() {
+        val signPath = "/widget/weixin/sign/stuSignController/preSign"
+        val sign = "https://mobilewx.chaoxing.com$signPath?activeId=123"
+        val announcement = "https://mobilelearn.chaoxing.com/widget/notice/noticeView?activeId=123"
+        val course = "https://widget-course.chaoxing.com/widget/weixin/stucourse/index?courseId=1"
+        listOf(sign, announcement, course).forEach { assertEquals(it, HomeworkPage.noticeTarget(it)) }
+        // 同一子域的其他页面、同一路径的其他域名都不能从通知入口启动。
+        listOf(
+            null, sign.replace("https:", "http:"), sign.replace("chaoxing.com", "chaoxing.com.example.org"),
+            sign.replace("mobilewx", "mobilelearn"), sign.replace(signPath, "$signPath/other"),
+            announcement.replace("mobilelearn", "mobilewx"), course.replace("/index?", "/other?"),
+            sign.replace("mobilewx.chaoxing.com", "user@mobilewx.chaoxing.com"),
+            sign.replace("mobilewx.chaoxing.com", "mobilewx.chaoxing.com:444"),
+        ).forEach { assertNull(HomeworkPage.noticeTarget(it)) }
+    }
+
     @Test fun officialCourseEntryIsWebOnly() {
         val entry = HomeworkPage.entry
         assertEquals("https://mooc1.chaoxing.com/course/phone/courselisthead", entry)

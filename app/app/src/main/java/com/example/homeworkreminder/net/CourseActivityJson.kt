@@ -64,6 +64,8 @@ internal fun parseCourseActivities(
             courseId = courseId,
             classId = classId,
             cpi = cpi,
+            // 详情页必须依据接口给出的类型，缺失时交给点击入口回退。
+            activeType = type,
         )
     }.sortedByDescending { it.first }.take(MAX_COURSE_ACTIVITIES).map { it.second }.toList()
 }

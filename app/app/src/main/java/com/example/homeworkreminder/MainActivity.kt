@@ -54,9 +54,10 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.example.homeworkreminder.data.HomeworkCache
 import com.example.homeworkreminder.data.InboxNotice
+import com.example.homeworkreminder.data.activityDetailUrl
 import com.example.homeworkreminder.data.courseActivitiesUrl
 import com.example.homeworkreminder.data.noticeDetail
-import com.example.homeworkreminder.data.shouldOpenNoticeCourse
+import com.example.homeworkreminder.data.canOpenNoticePage
 import com.example.homeworkreminder.net.HomeworkSessionChanged
 import com.example.homeworkreminder.ui.HomeworkPage
 import com.example.homeworkreminder.data.TestMode
@@ -674,14 +675,16 @@ class MainActivity : ComponentActivity() {
         val noticeOwner = intent.getStringExtra(EXTRA_NOTICE_OWNER)
         if (noticeOwner != null) {
             intent.removeExtra(EXTRA_NOTICE_OWNER)
-            val courseUrl = intent.getStringExtra(EXTRA_NOTICE_COURSE_URL)
+            val targetUrl = intent.getStringExtra(EXTRA_NOTICE_COURSE_URL)
             intent.removeExtra(EXTRA_NOTICE_COURSE_URL)
-            if (account?.let(HomeworkCache::ownerKey) == noticeOwner && currentAccount() == account) {
+            val owner = account
+            if (owner != null && HomeworkCache.ownerKey(owner) == noticeOwner && currentAccount() == owner) {
                 suppressInApp = true
                 inAppBatch = emptyList()
                 reminderTarget = null
                 tabRequest = TabRequest(0)
-                openNoticeInbox()
+                // 旧通知可能没有链接，或链接已失效，仍须能从收件箱找到。
+                if (!openNoticeTarget(targetUrl, owner)) openNoticeInbox()
             }
         }
         if (intent.getBooleanExtra(EXTRA_OPEN_HOMEWORK, false)) {
@@ -746,21 +749,20 @@ class MainActivity : ComponentActivity() {
     private fun openNotice(entry: InboxNotice) {
         if (clearingReminderAccount) return
         val owner = account
-        val canOpenCourse = shouldOpenNoticeCourse(
-            entry.notice.courseActivitiesUrl(), signedIn && owner != null && currentAccount() == owner,
+        // 旧快照和缺少定位参数的活动仍要能从课程列表找到。
+        val target = entry.notice.activityDetailUrl(currentAccount()) ?: entry.notice.courseActivitiesUrl()
+        val canOpenTarget = canOpenNoticePage(
+            target, signedIn && owner != null && currentAccount() == owner,
             demo = owner == null && TestMode.demoMode,
         )
         if (!entry.isRead) markNoticeRead(entry)
-        // 直接打开网页时让收件箱列表留在原位，缺链接的条目仍可读本地详情。
-        if (canOpenCourse) openNoticeCourse(entry) else inboxDetail = entry
+        // 打开网页时保留列表位置；会话不可用时仍可查看本地正文。
+        if (!canOpenTarget || owner == null || !openNoticeTarget(target, owner)) inboxDetail = entry
     }
 
-    private fun openNoticeCourse(entry: InboxNotice) {
-        if (clearingReminderAccount) return
-        val owner = account ?: return
-        val url = entry.notice.courseActivitiesUrl() ?: return
-        // 已读通知仍可重开课程页，且必须使用当前账号的会话。
-        HomeworkWebActivity.openCourseActivities(this, url, noticeSession(owner, noticeGeneration))
+    private fun openNoticeTarget(url: String?, owner: String): Boolean {
+        val current = noticeSession(owner, noticeGeneration)
+        return HomeworkWebActivity.openNoticeTarget(this, url) { !clearingReminderAccount && current() }
     }
 
     private fun markNoticeRead(entry: InboxNotice) {
