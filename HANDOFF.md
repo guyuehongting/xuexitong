@@ -1,0 +1,266 @@
+# 交接文档 — 作业提醒（cy学习通）
+
+> 写给下一个对话的 Agent。读完这份就能接上，不需要翻历史。
+> 生成时间：2026-12-12 12:50 · 分支 `main` · 最新提交 `2321b39`（已推送）· 工作树干净
+
+---
+
+## 1. 项目速览
+
+| 项 | 值 |
+|---|---|
+| 仓库 | `E:\xuexitong`（**cwd 就是项目根**） |
+| 技术栈 | Android Kotlin + Jetpack Compose，Gradle 工程在 `app/`，源码 `app/app/src/` |
+| 包名 | `com.example.homeworkreminder`（debug 变体加后缀 `.demo`） |
+| 版本 | versionName `0.1.23` / versionCode `24`；minSdk 26 / target 35 / compile 36 |
+| 关键依赖 | Glance 1.1.1（桌面小组件）、WorkManager、OkHttp、kotlinx-coroutines |
+| 测试 | **387 项，0 失败**（只增不减） |
+| 远程 | `https://github.com/guyuehongting/xuexitong.git`，分支 `main` |
+
+### 硬约束（违反会返工）
+
+- **只能离线构建**：`cd app && ./gradlew --offline <task>`。不升级依赖、不引入新库。
+- **同一时间只能有一个 gradle 进程**，并发会抢 `R.jar` 文件锁。报 `Couldn't delete ...R.jar` 时先 `Get-Process java` 找老进程杀掉。
+- **改动处写中文注释解释「为什么」**，不要写「做了什么」。
+- **解析层「不猜」**：结构不确定就抛 `UnrecognizedPage` / `UnrecognizedWorkList`，不静默截断。
+- **用户明确说过：不用 ZCode、不用 Codex。** 写代码派 `gpt-6.2-sol` 子会话，审核验收由主 Agent 做。
+- 测试基线只增不减，改完必须自己跑一遍，**不能只信子会话报告**。
+
+### 常用命令
+
+```bash
+cd app && ./gradlew --offline testDebugUnitTest --no-build-cache   # 单测
+cd app && ./gradlew --offline assembleDebug                        # 构建（注意：没有 assembleDemoDebug，demo 是 applicationIdSuffix）
+MSYS_NO_PATHCONV=1 E:/android-sdk/platform-tools/adb.exe devices
+```
+
+---
+
+## 2. 已完成的工作（由新到旧）
+
+### 本轮 `2321b39` — 通知直达 + 提速
+
+- **点通知直接进学习通课程页**：不再先停在只有「开始时间/结束时间」的本地详情页。缺 `courseId` 的旧快照、未登录、演示模式仍读本地详情。「去学习通查看该课程」按钮已删除。
+- **课程活动抓取限并发 4**（`CourseActivitySource`），和考试接口同档；部分课程失败返回 `complete=false` 走并集合并，全部失败才抛错保留旧快照。
+- **作业列表抓取限并发 2**（`ChaoxingApi.fetch`），遇 429 取消同轮请求后退回串行重试该轮及后续。
+- **详情页等待提速**：冷启动点作业不再全量同步 44 门课，先按缓存 `courseId` 只抓目标课程补链接；补链无结果时**先放开 `syncing` 互斥再退回全量**（这里原本有 bug，见 §6）。
+- 真机实测：点通知直达「理论力学2025级」课程页；冷启动点作业 **3.2 秒**看到内容；44 门课全量同步 **8.8 秒**（含冷启动）。
+
+### `63e090e` / `0e86865` — 验证补强
+
+- 真实学习通 `.xls` 文件（OLE2/BIFF8）钉住课表解析：46 条记录、46 条可排、0 异常；`.xls → 项目 json → 导入` 往返测试。
+- Xiaomi 14（Android 17）真机报告：`docs/2026-12-11-Xiaomi14-真机测试报告.md`。
+
+### `62ab834` — 致命 bug：小组件在桌面列表里找不到
+
+`TodayClassesWidgetReceiver` 的 `android:exported="false"` → 系统桌面小部件列表里**完全找不到**。根因：AppWidgetProvider 由系统 AppWidgetManager 跨进程绑定，launcher 也要查询 provider。**离屏渲染脚本验证不出这个**，只有真机桌面能看到。
+
+### `a5dd72c` — 后台自检增加「允许后台活动」
+
+`backgroundRestricted()` 与 `batteryOptimizationIgnored()` **分开上报**：App Standby 和 Doze 白名单是两套独立机制。
+
+### `07cdbd0` — WorkManager 后台定时同步
+
+15 分钟周期 + `NetworkType.CONNECTED`，`HomeworkSyncWorker` 一律 `Result.success()` 不 retry；后台 WebView 预热失败直接退出（不能静默变成「读不到 cookie → 没有新作业」）。Samsung Android 10 验证：`RUN_ANY_IN_BACKGROUND: ignore` 是根因，改 `allow` + Doze 白名单后 `period_count` 1→2。
+
+### `77542e6` — 第二次新作业被静默
+
+固定 tag + `setOnlyAlertOnce(true)` 会让第二次同 tag 投递被系统当静默更新。改为 `newHomeworkTag(owner, batch)`，batch = 本批 reminderId 排序拼接的 hash。
+
+### `e87eba8` / `89e2a27` — 提醒时机与定年
+
+- 作业**一布置就上通知栏**，过期作业不算「新布置」。
+- 无年份且无倒计时的截止时间按「不晚于今天的最近一次」定年（按未来算会把去年作业推成明年）。
+
+### `443a12f` / `5b536f0` / `1aa7f96` / `c2e5737` — 通知与 UI
+
+- 考试通知**置顶**（`isExam` 布尔排序，不靠时间）；状态栏跟随主题 surface；课程页去掉重复标题栏。
+- 通知一律上通知栏、一键清红点、详情页立刻可见（`DetailWait` 机制）。
+- 收件箱按课程折叠、未读红点（文字后 6dp 圆点）、只保留最近两个月（写盘 + 读时两端裁剪）。
+- 快照解码分级抢救：完整解析失败时只保元数据（`items` 可重抓，`seenKeys`/`readKeys` 丢了不可逆）。
+
+---
+
+## 3. 子会话清单 ★
+
+### 3.1 可继续找回的（有完整 ID）
+
+新对话用 `mcp__collaboration__continue_delegation` 传 `delegationId` 即可续跑，会沿用原 `childSessionId`。
+
+| 项 | 值 |
+|---|---|
+| **delegationId** | `eaaf9635-ca7d-4aa7-8e46-357c15ff7d58` |
+| childSessionId | `4763244e-835b-481a-8892-f133842db0e7` |
+| 模型 | `gpt-6.2-sol` |
+| taskKey | `xuexitong-code-review-idle-2026-12-09` |
+| 角色 | 原始定位是 review，**实际已用于写代码**（本轮 `2321b39`） |
+| 状态 | `completed`，`resumable: true` |
+| 续跑方式 | `continue_delegation(delegationId: "eaaf9635-...", message: "<新指令>")` |
+
+**这个会话是「写代码」主力**。本轮它实现了 I-brief 四项，387 项测试 0 失败，但我审核时发现一个会让人永久转圈的 bug（§6），已由我修掉。下次派活仍然给它，但**必须自己读 diff**。
+
+| 项 | 值 |
+|---|---|
+| **delegationId** | `789216e3-5deb-4786-be4b-76e76890a9c9` |
+| childSessionId | `fec021d9-408d-4fa8-9081-b52087de4b1b` |
+| 模型 | `glm-5.4` |
+| taskKey | `xuexitong-standby-2026-12-09-2055` |
+| 角色 | 待命，从未派过活 |
+| 状态 | `completed`，`resumable: true` |
+
+可丢弃，没有历史价值。
+
+### 3.2 历史轮次（brief 留档，delegationId 未保存）
+
+更早的轮次派过 A~I 共 11 个子会话，**只留下了 brief 和产出，delegationId 没有记录**，无法直接续跑。要接着那条线做，按对应 brief 重建子会话即可。
+
+| 代号 | brief 文件 | 承担的任务 |
+|---|---|---|
+| A | `.tmp/team/A-brief.md` | 通知抓取（课程活动列表） |
+| B | `.tmp/team/B-brief.md` | 桌面小组件 |
+| C1 | `.tmp/team/C1-brief.md` + `C1-brief2.md` | 课表流畅度 + 详情页圆环 |
+| C2 | `.tmp/team/C2-brief.md` | 课表渲染缓存 |
+| D | `.tmp/team/D-brief.md` | 磨砂小组件阶段 1 |
+| E | `.tmp/team/E-brief.md` | 对比度 A 方案 |
+| F | `.tmp/team/F-brief.md` | 小组件空态 + 刷新可靠性 |
+| FIX | `.tmp/team/FIX-brief.md` | 三缺陷修复 |
+| G | `.tmp/team/G-brief.md` | 第 G 轮改动 |
+| H | `.tmp/team/H-brief.md` | 第 H 轮审核修复 |
+| I | `.tmp/team/I-brief.md` | **本轮**：通知直达 + 并发提速 + 补链（产出 `2321b39`） |
+
+对应的产出记录在同名 `-out.md`（部分有）。brief 是自包含的，重读就能重建任务。
+
+### 3.3 派工规则（照做）
+
+- 新任务用**明确的 taskKey**，不要按文字相似度合并。
+- 同一个 Worker 追加指令用 `continue_delegation`，**不要为追加重复创建**。
+- 完成后要结果用 `list_delegations(includeCompleted: true)` 找回。
+- 子 Agent 的结论**不等于已验证事实**。必须自己跑测试、自己读 diff、必要时真机验证。
+- 派工 brief 写到 `.tmp/team/<代号>-brief.md`，便于留档和重建。
+
+---
+
+## 4. 未完成 / 未验证
+
+### 需要用户配合才能验
+
+1. **「提前 7 天」档真实弹出**：需要一条 7 天内截止的作业。代码层已确认 `MAX_OFFSET_MINUTES = 43_200`（30 天）覆盖 10080 分钟，档位能正常添加排程，但没有真实弹出的证据。
+2. **小组件磨砂观感**：要换深色壁纸看是否透出。目前只用离屏渲染验证过结构。
+3. **切账号清详情**：**用户没有第二个账号**，这条路径无法真机验证。
+
+### 本轮遗留
+
+4. **改动前的同步耗时基线没测**：8.8 秒是绝对值，没有同机对照。并发 2 的理论提速是推算不是实测。
+5. **429 降级只有单测覆盖**：真实风控没触发过，真遇上会不会被学习通加重限流不清楚。
+6. **本地详情页 fallback 真机没走到**：所有条目都有 `courseId`，那条分支只在单测里验证。
+
+### 更早的遗留
+
+7. `POST_NOTIFICATIONS` 首次进入时没有提示（当前只在打开提醒开关时请求）。
+8. 通知栏按课程分组一次投递 13 条是否触发系统限流，未验。
+9. `DONE` 态真机未验。
+10. `clearOrphanedDeadlineBatches` 对无 `EXTRA_BATCH_JOBS` 的历史通知会跳过。
+11. 多课程同时投递可能被限流。
+12. `joined` 用 `attendNum > 0` 判定不准。
+13. 死资源：`res/xml/widget_pending_homework.xml`、`widget_unread_notices.xml`。
+14. Glance `SessionWorker` 有 1 条历史 FAILED 记录（`exported` 修复前留下的，无功能影响）。
+15. **未发版**：`v0.1.23` tag（`ab3352a`）之后已积累 20+ 提交，需要时整理版本说明。
+
+### 可选优化方向
+
+- `MainActivity`（1123 行）/ `HomeworkWebActivity`（607 行）拆分。
+- 死代码用 Kotlin 编译器警告 + 逐符号引用计数清理。
+
+---
+
+## 5. 关键决策（别推翻，除非有证据）
+
+| 决策 | 原因 |
+|---|---|
+| 解析层不猜结构 | 静默截断比报错更难查 |
+| 部分抓取不覆盖整份快照 | `NoticeFetch.complete` 显式上报，只有 `complete == false` 才并集 |
+| 过期作业不算「新布置」 | `newlyDiscovered` 过滤 `deadline > 0 && deadline < now` |
+| 新作业 tag 按批次区分 | 固定 tag + `setOnlyAlertOnce` 会让第二次投递被静默 |
+| 「已结束」与「已完成」分开 | `CLOSED` 只在 `endTime < now`；仅 `expired` 归 `DONE` |
+| 折叠维度 = 课程 | 组内倒序、组间按最新时间倒序，默认全部收起 |
+| 裁剪做在两端 | 写盘 + 读时都裁；`seenKeys`/`readKeys` 不裁；时间 0 的条目保留 |
+| 快照解码分级抢救 | `items` 可重抓，`seenKeys`/`readKeys` 丢了不可逆 |
+| 考试是独立接口 | `/exam-ans/exam/phone/task-list`，无 `taskType` 无时间字段，`hasMore='1'` 直接拒绝而不是猜页码 |
+| 后台同步一律 `Result.success()` | 不 retry，避免 15 分钟周期里堆积 |
+| `backgroundRestricted` 与 `batteryOptimizationIgnored` 分开 | App Standby 和 Doze 白名单是两套机制 |
+| 通知按课程分组用 `course:$courseId:$classId` | — |
+| 磨砂只靠叠层逼近 | 对比度修复只改字色不动底色，不得提高底色不透明度 |
+
+---
+
+## 6. 踩坑记录（省时间用）
+
+### 本轮新踩
+
+**协程内回退到受同一互斥保护的方法，必须先放开互斥。**
+`recoverHomeworkDetail` 补链失败要调 `syncHomework()`，而 `syncHomework()` 第一行就是 `if (!signedIn || syncing || ...) return`。调用点还在 `syncing = true` 的协程体内，`finally` 要到协程结束才跑 → **全量同步被自己的互斥挡回去，详情页永久转圈**。修法：用局部变量记录 `delivered`/`fallback`/`aborted`，把回退调用放到 `finally` 之后，并重新校验请求是否还是同一个。详见 `.profer/memory/协程内回退要先放开互斥.md`。
+
+### 设备与调试
+
+- **`am start` 打不开 `HomeworkWebActivity`**（`not exported from uid`）。
+- **`am force-stop` 不能用于后台验证**：会连 WorkManager 的 job 一起取消；用 `run-as <pkg> kill <pid>`。
+- **HyperOS 通知栏只能用 `input motionevent` 打开**：`cmd statusbar expand-notifications` 返回 0 但不生效；`input swipe` 被拦；从屏幕中间下拉会进控制中心。
+  ```text
+  input motionevent DOWN 540 8; MOVE 540 200; MOVE 540 600; MOVE 540 1200; MOVE 540 1700; UP 540 1700
+  ```
+- **WorkManager 数据库在 `no_backup/androidx.work.workdb`**（不是 `databases/`），读取要同时拉 `-wal` / `-shm`。
+- **`dumpsys jobscheduler` 里的 `/2` 不是可用的 jobId**，`cmd jobscheduler run -f <pkg> 2` 会报 `Could not find job 2`。
+- **`post_frequency.muted` 在 Android 10 上不能作为「通知被丢弃」的证据**，看 `AggregatedStats.numPostedByApp / numBlocked`。
+
+### 造数据
+
+- **不要改 prefs、不要断网**来造「即将截止」数据：改 prefs 会被同步覆盖，断网让调度不触发（用户为此质问过）。
+- 正确入口：app 自带「排两档测试提醒」（`ReminderRuntime.debugTest()` / `armTestReminders()`，UI 在 `ui/ReminderControls.kt:171`），触发在 +30s / +90s，`deadline = now + 5.5min`，落在 `URGENT_WINDOW_MILLIS = 120min` 内 → 走 `liveDeadline()` 分支。
+
+### 构建
+
+- 增量编译改 data 类后不 `--rerun-tasks` 会大量 `NoSuchMethodError`。
+- `testDebugUnitTest` 可能 `FROM-CACHE`，需 `--no-build-cache`。
+- 长构建用 `nohup ... > log 2>&1 &` 后轮询日志。
+- **`edit` 工具对 CRLF/LF 敏感**；`write` 工具要求先完整读取。
+
+### PowerShell / 编码
+
+- PS 5.1 按 ANSI 读 UTF-8 无 BOM → 中文乱码。用 `[System.IO.File]::WriteAllText($p,$t,(New-Object System.Text.UTF8Encoding($true)))`。
+- 本机**没有 python3**。
+- 改 `hw_prefs.xml` 的坑：作业快照 JSON 含 0x1F 控制字符，`[xml]` 回写会报错；`sed` 替换串里 `&` 需转义成 `\&`。
+
+---
+
+## 7. 设备
+
+| 设备 | 序列号 | 系统 | 状态 |
+|---|---|---|---|
+| Samsung SM_G8750 | `c3696a79` | Android 10 / API 29，1080x2220，密度 420 | 本轮在线，**会反复掉线** |
+| Xiaomi 24031PN0DC | `23df4928` | Android 17 / SDK 37，HyperOS 4.0，1440x3200 | 本轮掉线 |
+
+Samsung UI 坐标：作业 `(171,2004)`、课表 `(500,2004)`、我的 `(868,2004)`。
+Xiaomi UI 坐标：作业 `(172,2284)`、课表 `(540,2284)`、我的 `(906,2284)`。
+
+adb 路径 `E:/android-sdk/platform-tools/adb.exe`，路径含 `/` 需 `MSYS_NO_PATHCONV=1`。
+
+---
+
+## 8. 新对话怎么开始
+
+1. 读这份 `HANDOFF.md`。
+2. 读 `.profer/memory/MEMORY.md`（短索引，正文在同目录）。
+3. 跑一次基线确认：
+   ```bash
+   cd app && ./gradlew --offline testDebugUnitTest --no-build-cache
+   ```
+   期望 **387 项 0 失败**。
+4. 要写代码 → `continue_delegation(delegationId: "eaaf9635-ca7d-4aa7-8e46-357c15ff7d58")`，brief 写到 `.tmp/team/<新代号>-brief.md`。
+5. 要接着 A~H 某条线 → 读对应 `.tmp/team/<代号>-brief.md` 重建子会话。
+6. 改完必须：自己读 diff → 自己跑测试 → 必要时真机验 → 标注未验证项 → 提交并推送（用户已授权 `git commit` / `push`）。
+
+### 当前最值得推进的三件事
+
+1. **「提前 7 天」档的真实验证** —— 等一条 7 天内截止的作业自然进入窗口，或让用户手动导入含近期截止的作业数据。
+2. **给同步提速做同机对照** —— 临时把并发数改成 1 跑一次，拿到真实基线，替代现在的推算。
+3. **`POST_NOTIFICATIONS` 首次进入提示** —— 真实产品缺口，用户可能收不到任何通知却不知道为什么。
