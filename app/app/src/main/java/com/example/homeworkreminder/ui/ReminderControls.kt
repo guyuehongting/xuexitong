@@ -71,7 +71,11 @@ internal fun ReminderControls(
         allowed = runtime.notificationsAllowed()
         exactAllowed = runtime.canScheduleExactAlarms()
     }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refreshPermissions() }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        // 这里也要记一笔：否则用户先从提醒设置里拒绝，作业页还会再给一个「开启」按钮，点了却什么都不会发生。
+        runtime.markNotificationPromptRequested()
+        refreshPermissions()
+    }
     val systemSettings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { refreshPermissions() }
     fun open(intent: Intent) {
         try { systemSettings.launch(intent) }

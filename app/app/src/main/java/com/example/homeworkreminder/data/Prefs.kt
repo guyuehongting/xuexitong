@@ -107,6 +107,18 @@ class Prefs private constructor(context: Context) {
         return false
     }
 
+    // 系统授权框对同一个应用只弹一次：问过之后再 launch 不会有任何界面，只能改走设置引导。
+    @Synchronized
+    internal fun notificationPromptRequested(): Boolean = sp.getBoolean(KEY_NOTIFICATION_PROMPT_REQUESTED, false)
+
+    @Synchronized
+    internal fun setNotificationPromptRequested(requested: Boolean): Boolean {
+        val previous = notificationPromptRequested()
+        if (sp.edit().putBoolean(KEY_NOTIFICATION_PROMPT_REQUESTED, requested).commit()) return true
+        sp.edit().putBoolean(KEY_NOTIFICATION_PROMPT_REQUESTED, previous).commit()
+        return false
+    }
+
     internal fun widgetShowClasses(): Boolean = sp.getBoolean("widget_show_classes", true)
     internal fun setWidgetShowClasses(enabled: Boolean) = sp.edit().putBoolean("widget_show_classes", enabled).apply()
 
@@ -241,6 +253,7 @@ class Prefs private constructor(context: Context) {
         private const val KEY_AUTO_SYNC_ON_LAUNCH = "auto_sync_on_launch"
         private const val KEY_HOMEWORK_DOT = "homework_dot_enabled"
         private const val KEY_MOTION_ENABLED = "motion_enabled"
+        private const val KEY_NOTIFICATION_PROMPT_REQUESTED = "notification_prompt_requested"
         private const val LEGACY_COOKIE_KEY = "cookie"
         private const val KEY_HOMEWORK_CACHE = "homework_snapshot"
         private const val KEY_HTML_HOMEWORK_CACHE = "homework_snapshot_html_v1"

@@ -1,8 +1,11 @@
 package com.example.homeworkreminder
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.webkit.CookieManager
 import android.webkit.WebSettings
 import androidx.activity.ComponentActivity
@@ -88,6 +91,8 @@ import com.example.homeworkreminder.reminder.EXTRA_NOTICE_OWNER
 import com.example.homeworkreminder.reminder.EXTRA_NOTICE_COURSE_URL
 import com.example.homeworkreminder.reminder.EXTRA_OPEN_HOMEWORK
 import com.example.homeworkreminder.reminder.ReminderRuntime
+import com.example.homeworkreminder.reminder.NotificationPrompt
+import com.example.homeworkreminder.reminder.notificationPrompt
 import com.example.homeworkreminder.ui.HomeworkScreen
 import com.example.homeworkreminder.ui.InAppReminderDialogue
 import com.example.homeworkreminder.ui.LoginActivity
@@ -165,6 +170,9 @@ class MainActivity : ComponentActivity() {
     private var homeworkDotRevision by mutableStateOf(0)
     private var inAppShown = false
     private var inAppBatch by mutableStateOf<List<HomeworkCache.Entry>>(emptyList())
+    private var notificationRequested by mutableStateOf(false)
+    // 通知能不能真的发出去：关掉或没授权时 notify() 静默失败，界面上必须把这一步说出来。
+    private var notificationsAllowed by mutableStateOf(true)
     private val openLogin = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
             resetNoticeAccount()
@@ -186,6 +194,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val askNotificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        // 系统授权框只弹一次，所以无论用户点允许还是拒绝都要记下来：拒绝后再 launch 不会有任何界面。
+        notificationRequested = true
+        reminders.markNotificationPromptRequested()
+        notificationsAllowed = reminders.notificationsAllowed()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // 作息要先于任何界面读取，课表时间列、当前节高亮和讲解都靠它。
@@ -196,6 +211,8 @@ class MainActivity : ComponentActivity() {
         homeworkDotEnabled = prefs.homeworkDotEnabled()
         noticeAlertsEnabled = prefs.noticeAlertsEnabled()
         reminders = ReminderRuntime.get(this)
+        notificationsAllowed = reminders.notificationsAllowed()
+        notificationRequested = prefs.notificationPromptRequested()
         homeworkSync = HomeworkSync(
             prefs::homeworkCache, { SubmittedMarks(prefs, it).all() },
             { owner, ids -> SubmittedMarks(prefs, owner).removeAll(ids) },
@@ -330,6 +347,10 @@ class MainActivity : ComponentActivity() {
                                         onReminderTargetShown = { reminderTarget = null },
                                         noticeUnread = noticeUnread,
                                         onOpenNotices = ::openNoticeInbox,
+                                        notificationPrompt = if (signedIn) {
+                                            notificationPrompt(notificationsAllowed, Build.VERSION.SDK_INT, notificationRequested)
+                                        } else NotificationPrompt.NONE,
+                                        onNotificationPrompt = ::askForNotifications,
                                     )
                                 }
                             }
@@ -356,6 +377,9 @@ class MainActivity : ComponentActivity() {
             syncDiagnostic = null
         }
         refreshReminders()
+        notificationsAllowed = reminders.notificationsAllowed()
+        // 从系统授权框或通知设置回来时要把两件事都重读：一个入口申请过，另一个入口就不能再弹框。
+        notificationRequested = reminders.notificationPromptRequested()
         SubmitSuccessSignal.consume()?.let { (owner, ids) ->
             val id = HomeworkCache.reminderKey(owner, "WORK|${ids.courseId}|${ids.classId}|${ids.workId}")
             val entry = snapshot?.takeIf { owner == live && owner == account && it.matches(owner) }
@@ -575,6 +599,25 @@ class MainActivity : ComponentActivity() {
     private fun failPendingDetail(message: String) {
         val request = detailRequest ?: return
         if (DetailWait.isWaiting(request)) DetailWait.fail(request, message)
+    }
+
+    /**
+     * 通知权限入口：系统授权框没弹过就直接弹，弹过就只能带用户去应用通知设置。
+     * 低版本没有 POST_NOTIFICATIONS 运行时权限，launch 出去不会有任何界面，所以也走设置。
+     */
+    private fun askForNotifications() {
+        if (notificationPrompt(notificationsAllowed, Build.VERSION.SDK_INT, notificationRequested) == NotificationPrompt.REQUEST) {
+            askNotificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
+        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+        try {
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            toast("找不到通知设置页面。")
+        } catch (_: SecurityException) {
+            toast("找不到通知设置页面。")
+        }
     }
 
     private fun toast(message: String) {

@@ -67,6 +67,7 @@ import com.example.homeworkreminder.data.TestMode
 import com.example.homeworkreminder.net.HtmlParsers
 import com.example.homeworkreminder.net.PLATFORM_ZONE
 import com.example.homeworkreminder.reminder.DEBUG_JOB_ID
+import com.example.homeworkreminder.reminder.NotificationPrompt
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.delay
@@ -151,6 +152,9 @@ internal fun HomeworkScreen(
     /** 收件箱里有未读时给「通知」按钮点个红点，不用先点进去才知道有新东西。 */
     noticeUnread: Boolean = false,
     onOpenNotices: () -> Unit,
+    /** 通知被系统挡掉时的引导；只有已登录才传非 NONE，未登录时提醒还没意义。 */
+    notificationPrompt: NotificationPrompt = NotificationPrompt.NONE,
+    onNotificationPrompt: () -> Unit = {},
 ) {
     val listState = rememberLazyListState()
     val awaitingFirstSnapshot = remember { snapshot == null }
@@ -206,6 +210,7 @@ internal fun HomeworkScreen(
             cacheAccountUnconfirmed = cacheAccountUnconfirmed,
             loginExpired = loginExpired,
         )
+        NotificationPromptNotice(notificationPrompt, onNotificationPrompt)
         if (shouldShowHomeworkSkeleton(snapshot, syncing)) {
             HomeworkSkeletonList(Modifier.weight(1f))
         } else if (activeModule != null) {

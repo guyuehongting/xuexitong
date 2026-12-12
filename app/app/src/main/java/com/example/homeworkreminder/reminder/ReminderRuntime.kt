@@ -75,6 +75,10 @@ internal class ReminderRuntime private constructor(private val context: Applicat
         reminderOperation { store.claimInApp(cache, owner, clock, eligible) }
 
     fun notificationsAllowed(): Boolean = statusProvider.notificationsAllowed()
+
+    // 系统授权框对同一个应用只肯弹一次：哪个入口申请过都要记下来，作业页的提示才知道还能不能再弹框。
+    fun notificationPromptRequested(): Boolean = prefs.notificationPromptRequested()
+    fun markNotificationPromptRequested() { prefs.setNotificationPromptRequested(true) }
     fun canScheduleExactAlarms(): Boolean = statusProvider.exactAlarmsAllowed()
     fun backgroundReadiness() = checkBackgroundReadiness(statusProvider)
     fun liveUpdateEnabled() = prefs.liveUpdateEnabled()
