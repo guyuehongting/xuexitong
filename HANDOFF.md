@@ -1,7 +1,7 @@
 # 交接文档 — 作业提醒（cy学习通）
 
 > 写给下一个对话的 Agent。读完这份就能接上，不需要翻历史。
-> 生成时间：2026-12-12 12:50 · 分支 `main` · 最新提交 `2321b39`（已推送）· 工作树干净
+> 生成时间：2026-12-12 13:05 · 分支 `main` · 最新提交 `fd10349` · 工作树干净
 
 ---
 
@@ -14,7 +14,7 @@
 | 包名 | `com.example.homeworkreminder`（debug 变体加后缀 `.demo`） |
 | 版本 | versionName `0.1.23` / versionCode `24`；minSdk 26 / target 35 / compile 36 |
 | 关键依赖 | Glance 1.1.1（桌面小组件）、WorkManager、OkHttp、kotlinx-coroutines |
-| 测试 | **387 项，0 失败**（只增不减） |
+| 测试 | **391 项，0 失败**（只增不减） |
 | 远程 | `https://github.com/guyuehongting/xuexitong.git`，分支 `main` |
 
 ### 硬约束（违反会返工）
@@ -37,6 +37,16 @@ MSYS_NO_PATHCONV=1 E:/android-sdk/platform-tools/adb.exe devices
 ---
 
 ## 2. 已完成的工作（由新到旧）
+
+### 本轮 `fd10349` — 补上通知权限缺口
+
+以前 `POST_NOTIFICATIONS` 只在「提醒设置 → 打开总开关」时才申请：从没进过那个弹窗的用户永远收不到任何作业提醒，界面上也看不出原因（真机实测 `areNotificationsEnabled()` 为 false 时 `notify()` 完全静默）。
+
+- 作业页顶部常驻提示条 `NotificationPromptNotice`（只在已登录时出现）：没问过就弹系统授权框，问过就带用户去应用通知设置。权限补上后提示条随 `onResume` 重读状态自动消失。
+- 「问过没有」持久化到 `notification_prompt_requested`，两个申请入口（作业页、提醒设置）共用；否则用户从提醒设置里拒绝后，作业页还会给一个点了什么都不发生的「开启」按钮。
+- 低版本（API < 33）没有运行时权限，`launch` 不会有任何界面，直接走设置。
+- 判定逻辑抽成纯函数 `notificationPrompt(notificationsAllowed, sdkInt, alreadyRequested)`，4 条单测覆盖四种分支。
+- 真机验证（Samsung Android 10）：关掉通知后提示条出现、点「去设置」打开 `AppNotificationSettingsActivity`、重新打开通知后提示条消失。
 
 ### 本轮 `2321b39` — 通知直达 + 提速
 
@@ -156,7 +166,7 @@ MSYS_NO_PATHCONV=1 E:/android-sdk/platform-tools/adb.exe devices
 
 ### 更早的遗留
 
-7. `POST_NOTIFICATIONS` 首次进入时没有提示（当前只在打开提醒开关时请求）。
+7. `POST_NOTIFICATIONS` 首次进入时没有提示（当前只在打开提醒开关时请求）。—— **本轮已修**（`fd10349`），但 API 33+ 的授权框真机没验（Xiaomi 掉线，Samsung 是 Android 10 走不到那条分支）。
 8. 通知栏按课程分组一次投递 13 条是否触发系统限流，未验。
 9. `DONE` 态真机未验。
 10. `clearOrphanedDeadlineBatches` 对无 `EXTRA_BATCH_JOBS` 的历史通知会跳过。
@@ -196,6 +206,11 @@ MSYS_NO_PATHCONV=1 E:/android-sdk/platform-tools/adb.exe devices
 ## 6. 踩坑记录（省时间用）
 
 ### 本轮新踩
+
+**`cmd appops set <pkg> POST_NOTIFICATION ignore` 在 Samsung Android 10 上不影响 `areNotificationsEnabled()`。**
+用它造「通知被关」的状态，app 里读到的仍然是 `true`，提示条不会出现，很容易误判成代码没生效。
+验证通知被关只能走系统设置页：应用详情 → 通知 → 关掉「显示通知」（或 `am start -a android.settings.APP_NOTIFICATION_SETTINGS` 在 Samsung 上不生效，得从应用详情进去）。
+另：Activity 已经在 RESUMED 时 `am start` 不会再触发 `onCreate`/`onResume`，改了系统状态后要按 HOME 再拉起来才会重读。
 
 **协程内回退到受同一互斥保护的方法，必须先放开互斥。**
 `recoverHomeworkDetail` 补链失败要调 `syncHomework()`，而 `syncHomework()` 第一行就是 `if (!signedIn || syncing || ...) return`。调用点还在 `syncing = true` 的协程体内，`finally` 要到协程结束才跑 → **全量同步被自己的互斥挡回去，详情页永久转圈**。修法：用局部变量记录 `delivered`/`fallback`/`aborted`，把回退调用放到 `finally` 之后，并重新校验请求是否还是同一个。详见 `.profer/memory/协程内回退要先放开互斥.md`。
@@ -254,7 +269,7 @@ adb 路径 `E:/android-sdk/platform-tools/adb.exe`，路径含 `/` 需 `MSYS_NO_
    ```bash
    cd app && ./gradlew --offline testDebugUnitTest --no-build-cache
    ```
-   期望 **387 项 0 失败**。
+   期望 **391 项 0 失败**。
 4. 要写代码 → `continue_delegation(delegationId: "eaaf9635-ca7d-4aa7-8e46-357c15ff7d58")`，brief 写到 `.tmp/team/<新代号>-brief.md`。
 5. 要接着 A~H 某条线 → 读对应 `.tmp/team/<代号>-brief.md` 重建子会话。
 6. 改完必须：自己读 diff → 自己跑测试 → 必要时真机验 → 标注未验证项 → 提交并推送（用户已授权 `git commit` / `push`）。
@@ -263,4 +278,4 @@ adb 路径 `E:/android-sdk/platform-tools/adb.exe`，路径含 `/` 需 `MSYS_NO_
 
 1. **「提前 7 天」档的真实验证** —— 等一条 7 天内截止的作业自然进入窗口，或让用户手动导入含近期截止的作业数据。
 2. **给同步提速做同机对照** —— 临时把并发数改成 1 跑一次，拿到真实基线，替代现在的推算。
-3. **`POST_NOTIFICATIONS` 首次进入提示** —— 真实产品缺口，用户可能收不到任何通知却不知道为什么。
+3. ~~`POST_NOTIFICATIONS` 首次进入提示~~ —— 已做（`fd10349`）；剩下的只是 Android 13+ 真机看一次授权框，Xiaomi 在线时顺手验。
